@@ -36,7 +36,14 @@ From a capture, the extension reconstructs the executed RISC-V instruction strea
 ### Requirements
 - **Firmware ELF** built with debug symbols (`-g`) and `CONFIG_ESP_RISCV_TRACE_ENABLE` enabled in `sdkconfig` for trace-enabled firmware / core dumps.
 - **RISC-V Toolchain** (`riscv32-esp-elf-addr2line` and/or `riscv32-esp-elf-gdb`) for resolving program counters to `file:line` source locations. These are auto-detected from your PlatformIO/pioarduino packages directory.
-- **Live Capture (optional):** Requires firmware built with `CONFIG_ESP_RISCV_TRACE_OPENOCD` enabled and `CONFIG_ESP_RISCV_TRACE_AUTOSTART` disabled, plus `openocd-esp32` **v0.12.0-esp32-20261216 or newer** (the first release with `esp riscv_trace`). With an older OpenOCD you can still decode existing `.esptrace` files and trace-enabled core-dump ELFs.
+- **Live Capture (optional):** Requires firmware built with `CONFIG_ESP_RISCV_TRACE_OPENOCD` enabled and `CONFIG_ESP_RISCV_TRACE_AUTOSTART` disabled, plus `openocd-esp32` **v0.12.0-esp32-20261216 or newer** (the first release with `esp riscv_trace`). pioarduino ships it as `tool-openocd-esp32` 2.1200.20261216, currently on the `develop` branch of the platform:
+
+  ```ini
+  [env:esp32c6]
+  platform = https://github.com/pioarduino/platform-espressif32.git#develop
+  ```
+
+  With an older OpenOCD you can still decode existing `.esptrace` files and trace-enabled core-dump ELFs.
 
 ---
 
@@ -137,6 +144,6 @@ All settings live under `platformio-debug.trace.*` in VS Code Settings:
 - **Missing source file/line columns:** Run **Trace: Resolve Context** and check the `PlatformIO Debug Trace` output channel to confirm `addr2linePath` (or `gdbPath` fallback) and `elfPath` were found.
 - **"ELF SHA mismatch" warning:** The capture was recorded from a different firmware build than the ELF currently selected. Point `platformio-debug.trace.elfPath` to the exact ELF flashed to the device.
 - **Clicking a source link says "Source file not found":** Source paths are resolved against your workspace root, ELF directory, PlatformIO framework packages (`framework-espidf`, `framework-arduinoespressif32`), and `IDF_PATH`. Ensure the matching project/framework sources exist locally.
-- **OpenOCD does not recognize `esp riscv_trace`:** Your installed `tool-openocd-esp32` is older than v0.12.0-esp32-20261216. Upgrade it (and ensure your firmware has `CONFIG_ESP_RISCV_TRACE_OPENOCD` enabled and `CONFIG_ESP_RISCV_TRACE_AUTOSTART` disabled), or use coredump ELFs / `.esptrace` files for offline decoding.
+- **OpenOCD does not recognize `esp riscv_trace`:** Your installed `tool-openocd-esp32` is older than 2.1200.20261216 (OpenOCD v0.12.0-esp32-20261216). Use a platform that ships it (see Requirements) (and ensure your firmware has `CONFIG_ESP_RISCV_TRACE_OPENOCD` enabled and `CONFIG_ESP_RISCV_TRACE_AUTOSTART` disabled), or use coredump ELFs / `.esptrace` files for offline decoding.
 - **"Firmware has no RISC-V trace descriptor":** The firmware was built without `CONFIG_ESP_RISCV_TRACE_OPENOCD`.
 - **Stream capture slows the application or Wi-Fi fails:** The trace rate exceeds what OpenOCD can drain. Lower the FreeRTOS tick to 100 Hz, capture fewer cores with `captureCoreMask`, or use `loop` mode.
