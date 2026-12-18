@@ -39,8 +39,10 @@ export function formatNote(note: TraceCaptureNote, command = 'decode'): string[]
         lines.push(`#                   wrap_reason=${oneLine(note.wrap_reason)}`);
     }
     lines.push(`# buffer            capacity=${note.capacity}  head_offset=${note.head_offset}`);
+    // A stream records the hardware status once, when it starts
+    const hwLabel = (note.stream_end !== undefined ? 'stream_start' : 'hw_status').padEnd(18);
     lines.push(
-        `# hw_status         fifo=0x${note.fifo_status_raw.toString(16).padStart(8, '0')}  ` +
+        `# ${hwLabel}fifo=0x${note.fifo_status_raw.toString(16).padStart(8, '0')}  ` +
             `intr=0x${note.intr_status_raw.toString(16).padStart(8, '0')}  ` +
             `empty=${note.fifo_empty ? 'yes' : 'no'}  ` +
             `full=${note.memory_full ? 'yes' : 'no'}  ` +
@@ -48,6 +50,9 @@ export function formatNote(note: TraceCaptureNote, command = 'decode'): string[]
     );
     const emptied = note.fifo_emptied === false ? '  fifo_emptied=no' : '';
     lines.push(`# capture           reason=${note.capture_reason}${emptied}`);
+    if (note.stream_end !== undefined) {
+        lines.push(`# stream            ${formatStreamEnd(note)}`);
+    }
     if ((note.abi_minor ?? 0) > ABI_MINOR) {
         lines.push(`# snapshot_abi      ${note.abi_major}.${note.abi_minor}  supported=${ABI_MAJOR}.${ABI_MINOR}`);
     }
@@ -60,7 +65,12 @@ export function formatNote(note: TraceCaptureNote, command = 'decode'): string[]
 }
 
 export function formatCaptureSet(captures: Array<readonly [TraceCaptureNote, TraceDiagnostic]>, command: string): string[] {
-    /** Return the header for the cores of several captures, one `(note, diagnostic)` per core. */
+    /**
+     * Return the header for the cores of several captures, one `(note, diagnostic)` per core.
+     *
+     * The chip and ELF lines come from the first core. Every core gets one line with its summary counts and the end
+     * of its stream, plus its chip revision, ELF check and ROM ELF when they differ from the first one.
+     */
     const first = captures[0][0];
     const lines: string[] = [`# esp-riscv-trace ${command}`, formatChipLine(first)];
     lines.push(`# app_elf_sha256    ${formatShaStatus(first)}`);
@@ -70,10 +80,25 @@ export function formatCaptureSet(captures: Array<readonly [TraceCaptureNote, Tra
     }
     lines.push(`# captures          ${new Set(captures.map(([note]) => note.source)).size}`);
     for (const [note, diag] of captures) {
-        const sha = note.elf_sha_status !== first.elf_sha_status ? `  elf_sha256=${note.elf_sha_status}` : '';
+        let extra = '';
+        if (note.stream_end !== undefined) {
+            extra += `  ${formatStreamEnd(note)}`;
+        }
+        if (note.chip_revision !== first.chip_revision) {
+            extra += `  revision=${formatRevision(note)}`;
+        }
+        if (note.elf_sha_status !== first.elf_sha_status) {
+            extra += `  elf_sha256=${note.elf_sha_status}`;
+        }
+        if (note.rom_elf_status !== first.rom_elf_status || note.rom_elf_path !== first.rom_elf_path) {
+            extra += `  rom_elf=${note.rom_elf_status}`;
+            if (note.rom_elf_path) {
+                extra += `  rom_path=${oneLine(note.rom_elf_path)}`;
+            }
+        }
         lines.push(
             `#                   ${oneLine(note.source)}  core=${note.core_id}  instructions=${diag.instructions}  ` +
-                `syncs=${diag.syncs}  traps=${diag.traps}  gaps=${diag.gaps}${sha}`
+                `syncs=${diag.syncs}  traps=${diag.traps}  gaps=${diag.gaps}${extra}`
         );
     }
     return lines;
@@ -97,16 +122,46 @@ export function formatRawBuffer(
 
     for (let off = 0; off < raw.length; off += width) {
         const chunk = raw.subarray(off, off + width);
-        const hexPart = [...chunk].map((b) => b.toString(16).padStart(2, '0')).join(' ').padEnd(width * 3 - 1);
-        const asciiPart = [...chunk].map((b) => (b >= 32 && b < 127 ? String.fromCharCode(b) : '.')).join('');
         const atHead =
             opts.head_valid &&
             ((off <= opts.head_offset && opts.head_offset < off + chunk.length) ||
                 (opts.head_offset === raw.length && off + chunk.length === raw.length));
         const headMark = atHead ? '  <- head' : '';
-        lines.push(`# ${off.toString(16).padStart(8, '0')}  ${hexPart}  |${asciiPart}|${headMark}`);
+        lines.push(hexLine(off, chunk, width) + headMark);
     }
     return lines;
+}
+
+/**
+ * Return a hex dump of the bytes of one stream core, as `[seq, bytes]` per epoch in sequence order.
+ *
+ * Offsets run on from one epoch to the next, as the frame offsets of the decoded events do.
+ */
+export function formatEpochBuffers(
+    epochs: ReadonlyArray<readonly [number, Buffer]>,
+    coreId: number,
+    width = 16
+): string[] {
+    const total = epochs.reduce((acc, [, raw]) => acc + raw.length, 0);
+    const lines = [`# raw_buffer       core=${coreId}  bytes=${total}`];
+    if (!epochs.length) {
+        lines.push('#                  (empty)');
+    }
+    let base = 0;
+    for (const [seq, raw] of epochs) {
+        lines.push(`# epoch            seq=${seq}  off=${base}  bytes=${raw.length}`);
+        for (let off = 0; off < raw.length; off += width) {
+            lines.push(hexLine(base + off, raw.subarray(off, off + width), width));
+        }
+        base += raw.length;
+    }
+    return lines;
+}
+
+function hexLine(off: number, chunk: Buffer, width: number): string {
+    const hexPart = [...chunk].map((b) => b.toString(16).padStart(2, '0')).join(' ').padEnd(width * 3 - 1);
+    const asciiPart = [...chunk].map((b) => (b >= 32 && b < 127 ? String.fromCharCode(b) : '.')).join('');
+    return `# ${off.toString(16).padStart(8, '0')}  ${hexPart}  |${asciiPart}|`;
 }
 
 export function formatEvent(
@@ -177,8 +232,16 @@ export function formatDiagnostic(diag: TraceDiagnostic): string[] {
 function formatChipLine(note: TraceCaptureNote): string {
     const chip = note.chip ?? 'unknown';
     const tid = note.target_id !== undefined ? `0x${note.target_id.toString(16).padStart(4, '0')}` : 'none';
-    const rev = note.chip_revision !== undefined ? `0x${note.chip_revision.toString(16).padStart(4, '0')}` : 'none';
-    return `# chip              ${chip}  target_id=${tid}  revision=${rev}`;
+    return `# chip              ${chip}  target_id=${tid}  revision=${formatRevision(note)}`;
+}
+
+function formatRevision(note: TraceCaptureNote): string {
+    return note.chip_revision !== undefined ? `0x${note.chip_revision.toString(16).padStart(4, '0')}` : 'none';
+}
+
+function formatStreamEnd(note: TraceCaptureNote): string {
+    const rvoc = note.end_state !== undefined ? `  state=${note.end_state}  error=${note.end_error}` : '';
+    return `end=${note.stream_end}${rvoc}`;
 }
 
 function formatShaStatus(note: TraceCaptureNote): string {

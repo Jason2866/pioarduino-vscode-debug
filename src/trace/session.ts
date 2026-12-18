@@ -7,13 +7,14 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as abi from './snapshot/abi';
 import { chipNameFromId, isRiscvTraceChip } from './snapshot/chip';
-import { Capture, TraceBuffer, loadCapture } from './containers';
+import { Capture, ContainerError, StreamCore, StreamStatus, TraceBuffer, epochBuffer, loadCapture } from './containers';
+import { RvocError, RvocState, TERMINAL_UNKNOWN, TerminalStatus } from './containers/espt';
 import { TraceError } from './errors';
 import { CodeImage, ElfImage, ElfImageError } from './elf/image';
 import { LinearizedBuffer, linearize } from './decoder/ring';
 import { DecoderProfile, resolveProfile } from './decoder/params';
 import { TraceEvent } from './ir/events';
-import { decodeEvents } from './decoder/pipeline';
+import { decodeEpochs, decodeEvents } from './decoder/pipeline';
 import { ElfShaStatus, TraceCaptureNote, compareElfSha } from './ir/capture_note';
 import { SourceResolver } from './elf/resolver';
 import { shortSha } from './exporters/_format';
@@ -75,19 +76,48 @@ export interface SessionOptions {
     warn?: WarnSink;
 }
 
+export interface CoreViewInit {
+    session: Session;
+    coreId: number;
+    addressMode: abi.AddressMode;
+    profile: DecoderProfile;
+    note: TraceCaptureNote;
+    /** Buffer of a snapshot core, undefined for a stream core. */
+    core?: TraceBuffer;
+    /** Chronological bytes of a snapshot core, undefined for a stream core. */
+    linear?: LinearizedBuffer;
+    /** Every epoch of a stream core in sequence order, undefined for one without bytes. */
+    epochs?: ReadonlyArray<readonly [number, LinearizedBuffer | undefined]>;
+}
+
+/** One core of a session, prepared for decoding. */
 export class CoreView {
-    constructor(
-        readonly session: Session,
-        readonly core: TraceBuffer,
-        readonly profile: DecoderProfile,
-        readonly linear: LinearizedBuffer,
-        readonly note: TraceCaptureNote
-    ) {}
+    readonly session: Session;
+    readonly coreId: number;
+    readonly addressMode: abi.AddressMode;
+    readonly profile: DecoderProfile;
+    readonly note: TraceCaptureNote;
+    readonly core: TraceBuffer | undefined;
+    readonly linear: LinearizedBuffer | undefined;
+    readonly epochs: ReadonlyArray<readonly [number, LinearizedBuffer | undefined]>;
+
+    constructor(init: CoreViewInit) {
+        this.session = init.session;
+        this.coreId = init.coreId;
+        this.addressMode = init.addressMode;
+        this.profile = init.profile;
+        this.note = init.note;
+        this.core = init.core;
+        this.linear = init.linear;
+        this.epochs = init.epochs ?? [];
+    }
 
     /** Yield the reconstructed events of this core. */
     events(): Generator<TraceEvent, void, undefined> {
-        const addressMode = this.core.address_mode as abi.AddressMode;
-        return decodeEvents(this.linear, this.profile, this.session.image, addressMode);
+        if (this.linear !== undefined) {
+            return decodeEvents(this.linear, this.profile, this.session.image, this.addressMode);
+        }
+        return decodeEpochs(this.epochs, this.profile, this.session.image, this.addressMode);
     }
 }
 
@@ -96,6 +126,9 @@ function loadCaptureChecked(filePath: string, warn: WarnSink): Capture {
     if (cap.fifo_emptied === false) {
         warn('the encoder FIFO did not empty at stop, the end of the trace may be missing');
     }
+    if (cap.stream !== undefined) {
+        warnStream(cap.stream, warn);
+    }
     if (cap.abi_minor > abi.ABI_MINOR) {
         warn(
             `capture uses snapshot ABI ${cap.abi_major}.${cap.abi_minor}, this decoder supports ` +
@@ -103,6 +136,31 @@ function loadCaptureChecked(filePath: string, warn: WarnSink): Capture {
         );
     }
     return cap;
+}
+
+function warnStream(stream: StreamStatus, warn: WarnSink): void {
+    if (stream.truncated_tail !== undefined) {
+        const [off, size] = stream.truncated_tail;
+        warn(`dropped a truncated record of ${size} bytes at offset ${off}`);
+    }
+    if (stream.status === undefined) {
+        warn('the stream has no TERMINAL record, the capture did not end cleanly');
+    } else if (stream.status !== TerminalStatus.STOP) {
+        warn(`the capture ended with ${abi.enumName(TerminalStatus, stream.status)}`);
+    }
+    for (const entry of stream.terminal_cores) {
+        if (entry.state === TERMINAL_UNKNOWN || entry.error === TERMINAL_UNKNOWN) {
+            warn(
+                `OpenOCD did not read the final state of core ${entry.core_id}, the end of its trace may be missing`
+            );
+        } else if (entry.state !== RvocState.STOPPED || entry.error !== RvocError.NONE) {
+            const state = abi.enumName(RvocState, entry.state);
+            const error = abi.enumName(RvocError, entry.error);
+            warn(
+                `core ${entry.core_id} ended in state ${state} with error ${error}, part of its trace may be missing`
+            );
+        }
+    }
 }
 
 function resolveChip(chip: string | undefined, cap: Capture, warn: WarnSink): string {
@@ -173,6 +231,45 @@ export function buildCaptureNote(
     profile: DecoderProfile,
     linear?: LinearizedBuffer
 ): TraceCaptureNote {
+    const [wrapState, wrapReason] = wrapStateView(core.wrap_state, linear);
+    return captureNote(session, core, profile, {
+        memoryMode: core.memory_mode,
+        wrapState,
+        wrapReason,
+        size: core.capacity,
+        headOffset: core.head_offset,
+    });
+}
+
+/** Describe a stream core as one linear buffer of the ``size`` bytes of its epochs. */
+function streamNote(session: Session, desc: abi.CoreDesc, profile: DecoderProfile, size: number): TraceCaptureNote {
+    return captureNote(session, desc, profile, {
+        memoryMode: abi.MemoryMode.LINEAR,
+        wrapState: abi.enumName(abi.WrapState, abi.WrapState.NOT_WRAPPED),
+        wrapReason: undefined,
+        size,
+        headOffset: size,
+    });
+}
+
+type NoteCore = Pick<
+    TraceBuffer,
+    | 'core_id'
+    | 'address_mode'
+    | 'resync_mode'
+    | 'resync_threshold'
+    | 'fifo_status_raw'
+    | 'intr_status_raw'
+    | 'owner'
+> & { fifo_empty: boolean | number; memory_full: boolean | number; fifo_overflow: boolean | number };
+
+/** Describe the capture and the ELF check with the descriptor fields of ``core`` and the given buffer layout. */
+function captureNote(
+    session: Session,
+    core: NoteCore,
+    profile: DecoderProfile,
+    layout: { memoryMode: number; wrapState: string; wrapReason: string | undefined; size: number; headOffset: number }
+): TraceCaptureNote {
     const capture = session.cap;
     const snapshotSha = capture.app_elf_sha256;
     let elfSha: Buffer | undefined;
@@ -184,24 +281,24 @@ export function buildCaptureNote(
     // The containers keep only a full digest, so this compares all of it
     const recorded = snapshotSha ?? Buffer.alloc(0);
     const status = compareElfSha(recorded, recorded.length, elfSha);
-    const [wrapState, wrapReason] = wrapStateView(core.wrap_state, linear);
+    const [streamEnd, endState, endError] = streamEndView(capture.stream, core.core_id);
     return {
         source: capture.source_path,
         chip: session.chip,
         core_id: core.core_id,
         packet_format: abi.enumName(abi.PacketFormat, profile.packet_format),
         address_mode: abi.enumName(abi.AddressMode, core.address_mode),
-        memory_mode: abi.enumName(abi.MemoryMode, core.memory_mode),
+        memory_mode: abi.enumName(abi.MemoryMode, layout.memoryMode),
         resync_mode: abi.enumName(abi.ResyncMode, core.resync_mode),
         resync_threshold: core.resync_threshold,
-        wrap_state: wrapState,
-        capacity: core.capacity,
-        head_offset: core.head_offset,
+        wrap_state: layout.wrapState,
+        capacity: layout.size,
+        head_offset: layout.headOffset,
         fifo_status_raw: core.fifo_status_raw,
         intr_status_raw: core.intr_status_raw,
-        fifo_empty: core.fifo_empty,
-        memory_full: core.memory_full,
-        fifo_overflow: core.fifo_overflow,
+        fifo_empty: Boolean(core.fifo_empty),
+        memory_full: Boolean(core.memory_full),
+        fifo_overflow: Boolean(core.fifo_overflow),
         capture_reason: abi.enumName(abi.CaptureReason, capture.capture_reason),
         owner: abi.enumName(abi.Owner, core.owner),
         target_id: capture.target_id,
@@ -210,13 +307,40 @@ export function buildCaptureNote(
         elf_path: elfPath,
         elf_sha256: elfSha,
         elf_sha_status: status,
-        wrap_reason: wrapReason,
+        wrap_reason: layout.wrapReason,
         rom_elf_path: session.romElfPath,
         rom_elf_status: session.romElfStatus,
         fifo_emptied: capture.fifo_emptied,
         abi_major: capture.abi_major,
         abi_minor: capture.abi_minor,
+        stream_end: streamEnd,
+        end_state: endState,
+        end_error: endError,
     };
+}
+
+/** Return the stream status and the core's final RVOC state and error. */
+function streamEndView(
+    stream: StreamStatus | undefined,
+    coreId: number
+): [string | undefined, string | undefined, string | undefined] {
+    if (stream === undefined) {
+        return [undefined, undefined, undefined];
+    }
+    if (stream.status === undefined) {
+        return ['unterminated', undefined, undefined];
+    }
+    const end = abi.enumName(TerminalStatus, stream.status);
+    const entry = stream.terminal_cores.find((c) => c.core_id === coreId);
+    if (entry === undefined) {
+        return [end, undefined, undefined];
+    }
+    return [end, terminalName(RvocState, entry.state), terminalName(RvocError, entry.error)];
+}
+
+/** Return the name of a TERMINAL state or error, ``unknown`` when OpenOCD did not read it. */
+function terminalName(cls: Record<string, unknown>, value: number): string {
+    return value === TERMINAL_UNKNOWN ? 'unknown' : abi.enumName(cls, value);
 }
 
 /** Return the wrap state shown in the header and the reason when it was inferred. */
@@ -240,28 +364,68 @@ function wrapStateView(rawWrapState: number, linear: LinearizedBuffer | undefine
 /** Yield one view per selected core in container order, raising `ShaMismatch` unless forced. */
 export function* iterCores(session: Session, coreFilter?: number): Generator<CoreView, void, undefined> {
     for (const core of session.cap.cores) {
-        if (coreFilter !== undefined && core.core_id !== coreFilter) {
-            continue;
+        if (coreFilter === undefined || core.core_id === coreFilter) {
+            yield snapshotView(session, core);
         }
-        const profile = resolveProfile(session.chip, core.encoder_params);
-        if (core.packet_format !== profile.packet_format) {
-            throw new UsageError(
-                `core ${core.core_id} declares packet format ` +
-                    `${abi.enumName(abi.PacketFormat, core.packet_format)} ` +
-                    `but chip ${session.chip} decodes as ` +
-                    `${abi.enumName(abi.PacketFormat, profile.packet_format)}`
-            );
+    }
+    for (const streamCore of session.cap.stream_cores ?? []) {
+        if (coreFilter === undefined || streamCore.core_id === coreFilter) {
+            yield streamView(session, streamCore);
         }
-        const linear = linearize(core);
-        const note = buildCaptureNote(session, core, profile, linear);
-        if (!session.forceElf && note.elf_sha_status === ElfShaStatus.MISMATCH) {
-            throw new ShaMismatch(
-                core.core_id,
-                note.snapshot_app_elf_sha256,
-                note.elf_sha256,
-                session.cap.source_path
-            );
-        }
-        yield new CoreView(session, core, profile, linear, note);
+    }
+}
+
+/** Ids of every core in the capture, snapshot cores first, then stream cores. */
+export function captureCoreIds(cap: Capture): number[] {
+    return [...cap.cores.map((c) => c.core_id), ...(cap.stream_cores ?? []).map((c) => c.core_id)];
+}
+
+function snapshotView(session: Session, core: TraceBuffer): CoreView {
+    const profile = resolveProfile(session.chip, core.encoder_params);
+    checkPacketFormat(session, core.core_id, core.packet_format, profile);
+    const linear = linearize(core);
+    const note = buildCaptureNote(session, core, profile, linear);
+    checkSha(session, note);
+    const addressMode = checkAddressMode(core.core_id, core.address_mode);
+    return new CoreView({ session, coreId: core.core_id, addressMode, profile, note, core, linear });
+}
+
+/** Prepare a stream core, with no epochs when it wrote none. */
+function streamView(session: Session, core: StreamCore): CoreView {
+    const epochs = (session.cap.epochs ?? []).filter((e) => e.core_id === core.core_id);
+    const profile = resolveProfile(session.chip, core.encoder_params);
+    checkPacketFormat(session, core.core_id, core.desc.packet_format, profile);
+    const size = epochs.reduce((acc, e) => acc + e.raw.length, 0);
+    const note = streamNote(session, core.desc, profile, size);
+    checkSha(session, note);
+    const addressMode = checkAddressMode(core.core_id, core.desc.address_mode);
+    const linears = epochs.map((e) => {
+        const buf = epochBuffer(e);
+        return [e.seq, buf === undefined ? undefined : linearize(buf)] as const;
+    });
+    return new CoreView({ session, coreId: core.core_id, addressMode, profile, note, epochs: linears });
+}
+
+function checkPacketFormat(session: Session, coreId: number, packetFormat: number, profile: DecoderProfile): void {
+    if (packetFormat !== profile.packet_format) {
+        throw new UsageError(
+            `core ${coreId} declares packet format ` +
+                `${abi.enumName(abi.PacketFormat, packetFormat)} ` +
+                `but chip ${session.chip} decodes as ` +
+                `${abi.enumName(abi.PacketFormat, profile.packet_format)}`
+        );
+    }
+}
+
+function checkAddressMode(coreId: number, value: number): abi.AddressMode {
+    if (abi.AddressMode[value] === undefined) {
+        throw new ContainerError(`core ${coreId} has unsupported address_mode ${value}`);
+    }
+    return value as abi.AddressMode;
+}
+
+function checkSha(session: Session, note: TraceCaptureNote): void {
+    if (!session.forceElf && note.elf_sha_status === ElfShaStatus.MISMATCH) {
+        throw new ShaMismatch(note.core_id, note.snapshot_app_elf_sha256, note.elf_sha256, session.cap.source_path);
     }
 }

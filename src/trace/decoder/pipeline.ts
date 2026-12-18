@@ -10,24 +10,54 @@ import { Packet, PacketParseError } from './packets';
 import { parseEt20 } from './packetsEt20';
 import { parsePt10 } from './packetsPt10';
 import { DecoderProfile } from './params';
-import { InputEvent, reconstruct } from './reconstruct';
+import { GapReason, InputEvent, reconstruct } from './reconstruct';
 import { LinearizedBuffer } from './ring';
 
 export type PacketParser = (frame: Frame, profile: DecoderProfile) => Packet;
 
 /**
  * Frame, parse and reconstruct ``linear`` with the parser for ``profile.packet_format``.
+ *
+ * ``offset`` is the stream offset of the first byte of ``linear``.
  */
 export function* decodeEvents(
     linear: LinearizedBuffer,
     profile: DecoderProfile,
     image: CodeImage,
-    addressMode: abi.AddressMode
+    addressMode: abi.AddressMode,
+    offset = 0
 ): Generator<TraceEvent, void, undefined> {
     const parser: PacketParser =
         profile.packet_format === abi.PacketFormat.EFFICIENT_TRACE_2_0 ? parseEt20 : parsePt10;
-    const stream = interleave(frame(linear), parser, profile);
+    const stream = interleave(frame(linear, offset), parser, profile);
     yield* reconstruct(stream, image, profile, addressMode);
+}
+
+/**
+ * Decode each epoch with a fresh walker and mark the boundaries between epochs.
+ *
+ * An epoch without bytes is undefined. Every epoch after the first one with bytes starts with a boundary, also an
+ * epoch without bytes. Stream offsets run on from one epoch to the next, as if the epochs were one buffer.
+ */
+export function* decodeEpochs(
+    epochs: ReadonlyArray<readonly [number, LinearizedBuffer | undefined]>,
+    profile: DecoderProfile,
+    image: CodeImage,
+    addressMode: abi.AddressMode
+): Generator<TraceEvent, void, undefined> {
+    let offset = 0;
+    let started = false;
+    for (const [seq, linear] of epochs) {
+        if (started) {
+            yield { event: 'gap', reason: GapReason.EPOCH_BOUNDARY, detail: `epoch ${seq} starts`, provenance: undefined };
+        }
+        if (linear === undefined) {
+            continue;
+        }
+        started = true;
+        yield* decodeEvents(linear, profile, image, addressMode, offset);
+        offset += linear.data.length;
+    }
 }
 
 /**

@@ -8,7 +8,7 @@ import { oneLine } from './_format';
 
 export const SPEEDSCOPE_SCHEMA = 'https://www.speedscope.app/file-format-schema.json';
 // Matches upstream esp_riscv_trace.__version__
-const EXPORTER_VERSION = '0.3.0';
+const EXPORTER_VERSION = '0.4.0';
 
 function frameName(name: string): string {
     // The folded format separates frames with semicolons

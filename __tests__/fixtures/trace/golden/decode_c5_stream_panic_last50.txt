@@ -1,0 +1,76 @@
+# esp-riscv-trace decode
+# source            __tests__/fixtures/trace/esp32c5_stream_panic.esptrace
+# chip              esp32c5  target_id=0x0017  revision=0x0065
+# core              0  owner=fw
+# packet_format     efficient_trace_2_0  address_mode=delta
+# memory_mode       linear  wrap_state=not_wrapped
+# resync            mode=packet  threshold=128
+# buffer            capacity=75456  head_offset=75456
+# stream_start      fifo=0x00000000  intr=0x00000000  empty=no  full=no  overflow=no
+# capture           reason=unknown
+# stream            end=panic  state=stopped  error=none
+# app_elf_sha256    match  sha=ec6bb271699741ab  path=__tests__/fixtures/trace/esp32c5_stream.elf
+# rom_elf           missing-env  path=none
+# window            instructions=50  omitted=195230  ends_at=fault  cause=2  epc=0x4080709a
+0x40805d2a  abort()                           /IDF/components/esp_libc/src/abort.c:35  [frame seg=0 off=75288 idx=226]
+0x40805d2c  abort()                           /IDF/components/esp_libc/src/abort.c:35  [frame seg=0 off=75288 idx=226]
+0x40805d30  abort()                           /IDF/components/esp_libc/src/abort.c:35  [frame seg=0 off=75294 idx=227]  # uninferable next=untraced
+--- gap untraced "the jump at 0x40805d30 leaves the traced range (qual_status=1)" [frame seg=0 off=75294 idx=227] ---
+--- sync pc=0x40805d34 priv=1 [frame seg=0 off=75299 idx=228] ---
+0x40805d34  abort()                           /IDF/components/esp_libc/src/abort.c:34  [frame seg=0 off=75299 idx=228]
+0x40805d36  abort()                           /IDF/components/esp_libc/src/abort.c:34  [frame seg=0 off=75299 idx=228]  # jump next=0x40805d14
+0x40805d14  abort()                           /IDF/components/esp_libc/src/abort.c:34  [frame seg=0 off=75299 idx=228]
+0x40805d16  abort()                           /IDF/components/esp_libc/src/abort.c:34  [frame seg=0 off=75307 idx=229]  # branch=taken
+0x40805d20  abort()                           /IDF/components/esp_libc/src/abort.c:35  [frame seg=0 off=75307 idx=229]
+0x40805d24  abort()                           /IDF/components/esp_libc/src/abort.c:35  [frame seg=0 off=75307 idx=229]
+0x40805d26  abort()                           /IDF/components/esp_libc/src/abort.c:35  [frame seg=0 off=75307 idx=229]
+0x40805d28  abort()                           /IDF/components/esp_libc/src/abort.c:35  [frame seg=0 off=75307 idx=229]
+0x40805d2a  abort()                           /IDF/components/esp_libc/src/abort.c:35  [frame seg=0 off=75307 idx=229]
+0x40805d2c  abort()                           /IDF/components/esp_libc/src/abort.c:35  [frame seg=0 off=75307 idx=229]
+0x40805d30  abort()                           /IDF/components/esp_libc/src/abort.c:35  [frame seg=0 off=75313 idx=230]  # uninferable next=untraced
+--- gap untraced "the jump at 0x40805d30 leaves the traced range (qual_status=1)" [frame seg=0 off=75313 idx=230] ---
+--- sync pc=0x40805d34 priv=1 [frame seg=0 off=75318 idx=231] ---
+0x40805d34  abort()                           /IDF/components/esp_libc/src/abort.c:34  [frame seg=0 off=75318 idx=231]
+0x40805d36  abort()                           /IDF/components/esp_libc/src/abort.c:34  [frame seg=0 off=75318 idx=231]  # jump next=0x40805d14
+0x40805d14  abort()                           /IDF/components/esp_libc/src/abort.c:34  [frame seg=0 off=75318 idx=231]
+0x40805d16  abort()                           /IDF/components/esp_libc/src/abort.c:34  [frame seg=0 off=75326 idx=232]  # branch=taken
+0x40805d20  abort()                           /IDF/components/esp_libc/src/abort.c:35  [frame seg=0 off=75326 idx=232]
+0x40805d24  abort()                           /IDF/components/esp_libc/src/abort.c:35  [frame seg=0 off=75326 idx=232]
+0x40805d26  abort()                           /IDF/components/esp_libc/src/abort.c:35  [frame seg=0 off=75326 idx=232]
+0x40805d28  abort()                           /IDF/components/esp_libc/src/abort.c:35  [frame seg=0 off=75326 idx=232]
+0x40805d2a  abort()                           /IDF/components/esp_libc/src/abort.c:35  [frame seg=0 off=75326 idx=232]
+0x40805d2c  abort()                           /IDF/components/esp_libc/src/abort.c:35  [frame seg=0 off=75326 idx=232]
+0x40805d30  abort()                           /IDF/components/esp_libc/src/abort.c:35  [frame seg=0 off=75332 idx=233]  # uninferable next=untraced
+--- gap untraced "the jump at 0x40805d30 leaves the traced range (qual_status=1)" [frame seg=0 off=75332 idx=233] ---
+--- sync pc=0x40805d34 priv=1 [frame seg=0 off=75337 idx=234] ---
+0x40805d34  abort()                           /IDF/components/esp_libc/src/abort.c:34  [frame seg=0 off=75337 idx=234]
+0x40805d36  abort()                           /IDF/components/esp_libc/src/abort.c:34  [frame seg=0 off=75337 idx=234]  # jump next=0x40805d14
+0x40805d14  abort()                           /IDF/components/esp_libc/src/abort.c:34  [frame seg=0 off=75337 idx=234]
+0x40805d16  abort()                           /IDF/components/esp_libc/src/abort.c:34  [frame seg=0 off=75345 idx=235]  # branch=taken
+0x40805d20  abort()                           /IDF/components/esp_libc/src/abort.c:35  [frame seg=0 off=75345 idx=235]
+0x40805d24  abort()                           /IDF/components/esp_libc/src/abort.c:35  [frame seg=0 off=75345 idx=235]
+0x40805d26  abort()                           /IDF/components/esp_libc/src/abort.c:35  [frame seg=0 off=75345 idx=235]
+0x40805d28  abort()                           /IDF/components/esp_libc/src/abort.c:35  [frame seg=0 off=75345 idx=235]
+0x40805d2a  abort()                           /IDF/components/esp_libc/src/abort.c:35  [frame seg=0 off=75345 idx=235]
+0x40805d2c  abort()                           /IDF/components/esp_libc/src/abort.c:35  [frame seg=0 off=75345 idx=235]
+0x40805d30  abort()                           /IDF/components/esp_libc/src/abort.c:35  [frame seg=0 off=75351 idx=236]  # uninferable next=untraced
+--- gap untraced "the jump at 0x40805d30 leaves the traced range (qual_status=1)" [frame seg=0 off=75351 idx=236] ---
+--- sync pc=0x40805d34 priv=1 [frame seg=0 off=75356 idx=237] ---
+0x40805d34  abort()                           /IDF/components/esp_libc/src/abort.c:34  [frame seg=0 off=75356 idx=237]
+0x40805d36  abort()                           /IDF/components/esp_libc/src/abort.c:34  [frame seg=0 off=75356 idx=237]  # jump next=0x40805d14
+0x40805d14  abort()                           /IDF/components/esp_libc/src/abort.c:34  [frame seg=0 off=75356 idx=237]
+0x40805d16  abort()                           /IDF/components/esp_libc/src/abort.c:34  [frame seg=0 off=75364 idx=238]  # branch=not_taken
+0x40805d1a  abort()                           /IDF/components/esp_libc/src/abort.c:38  [frame seg=0 off=75364 idx=238]
+0x40805d1c  abort()                           /IDF/components/esp_libc/src/abort.c:38  [frame seg=0 off=75364 idx=238]  # jump next=0x40807052
+0x40807052  esp_system_abort()                /IDF/components/esp_system/port/esp_system_chip.c:87  [frame seg=0 off=75364 idx=238]
+0x40807054  esp_system_abort()                /IDF/components/esp_system/port/esp_system_chip.c:87  [frame seg=0 off=75364 idx=238]
+0x40807056  esp_system_abort()                /IDF/components/esp_system/port/esp_system_chip.c:88  [frame seg=0 off=75364 idx=238]  # jump next=0x40807088
+0x40807088  panic_abort()                     /IDF/components/esp_system/panic.c:502  [frame seg=0 off=75364 idx=238]
+0x4080708c  panic_abort()                     /IDF/components/esp_system/panic.c:502  [frame seg=0 off=75364 idx=238]
+0x4080708e  panic_abort()                     /IDF/components/esp_system/panic.c:502  [frame seg=0 off=75364 idx=238]
+0x40807092  panic_abort()                     /IDF/components/esp_system/panic.c:503  [frame seg=0 off=75364 idx=238]
+0x40807096  panic_abort()                     /IDF/components/esp_system/panic.c:503  [frame seg=0 off=75364 idx=238]
+--- trap cause=2 async=0 handler=0x40800000 epc=0x4080709a tval=0x00000000 [frame seg=0 off=75371 idx=239] ---
+# summary           instructions=195414  syncs=797  traps=373  gaps=868
+#                   top_gap_reasons=untraced=760, trace_disabled=37, epoch_boundary=36
+#                   repeated_gaps=trace_disabled "encoder reported disable (qual_status=0)" x37, partial_frame "frame cannot be reconstructed (4 of 6 bytes at physical-region end)" x29

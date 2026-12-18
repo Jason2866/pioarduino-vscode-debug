@@ -148,7 +148,7 @@ describe('adapter.ts — trace-* custom requests', () => {
         expect(session.sendResponse).toHaveBeenCalled();
     });
 
-    test('trace-start builds start loop command with quoted file and timeout', () => {
+    test('trace-start builds start loop command with quoted file and -duration', () => {
         session.miDebugger.sendCommand.mockReturnValue(resolveWith(''));
         const response = makeResponse();
 
@@ -158,7 +158,7 @@ describe('adapter.ts — trace-* custom requests', () => {
         });
 
         expect(session.miDebugger.sendCommand).toHaveBeenCalledWith(
-            'interpreter-exec console "monitor esp riscv_trace start loop \\"/tmp/my trace.cap\\" 250"',
+            'interpreter-exec console "monitor esp riscv_trace start loop \\"/tmp/my trace.cap\\" -duration 250"',
             false,
             true
         );
@@ -243,6 +243,38 @@ describe('adapter.ts — trace-* custom requests', () => {
 
         expect(session.miDebugger.sendCommand).toHaveBeenCalledWith(
             'interpreter-exec console "monitor esp riscv_trace start loop \\"/tmp/cap.esptrace\\""',
+            false,
+            true
+        );
+    });
+
+    test('trace-start builds stream command with -cores and -poll', () => {
+        session.miDebugger.sendCommand.mockReturnValue(resolveWith(''));
+        const response = makeResponse();
+
+        session.customRequest('trace-start', response, {
+            file: '/tmp/s.esptrace',
+            mode: 'stream',
+            timeoutMs: 1000,
+            coreMask: 2,
+            pollMs: 5,
+        });
+
+        expect(session.miDebugger.sendCommand).toHaveBeenCalledWith(
+            'interpreter-exec console "monitor esp riscv_trace start stream \\"/tmp/s.esptrace\\" -duration 1000 -cores 0x2 -poll 5"',
+            false,
+            true
+        );
+    });
+
+    test('trace-start omits -poll in loop mode and falls back to loop for unknown modes', () => {
+        session.miDebugger.sendCommand.mockReturnValue(resolveWith(''));
+        const response = makeResponse();
+
+        session.customRequest('trace-start', response, { file: '/tmp/l.esptrace', mode: 'bogus', pollMs: 5, coreMask: 0 });
+
+        expect(session.miDebugger.sendCommand).toHaveBeenCalledWith(
+            'interpreter-exec console "monitor esp riscv_trace start loop \\"/tmp/l.esptrace\\""',
             false,
             true
         );

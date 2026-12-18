@@ -158,14 +158,23 @@ export class TraceFrontend {
             const cap = session.cap;
             channel.appendLine(`Capture: ${cap.source_path}`);
             channel.appendLine(`Chip: ${session.chip} (target_id=${cap.target_id ?? 'n/a'})`);
-            channel.appendLine(`Cores: ${cap.cores.map((c) => c.core_id).join(', ') || '(none)'}`);
+            const coreIds = [...cap.cores, ...(cap.stream_cores ?? [])].map((c) => c.core_id);
+            channel.appendLine(`Cores: ${coreIds.join(', ') || '(none)'}`);
             channel.appendLine(`Snapshot ABI: ${cap.abi_major}.${cap.abi_minor}`);
             for (const view of iterCores(session)) {
-                const buffers = view.session.cap.cores.filter((c) => c.core_id === view.core.core_id);
-                channel.appendLine(
-                    `Core ${view.core.core_id}: head_offset=${view.core.head_offset} ` +
-                        `head_valid=${view.core.head_valid} buffers=${buffers.length}`
-                );
+                if (view.core !== undefined) {
+                    const buffers = cap.cores.filter((c) => c.core_id === view.coreId);
+                    channel.appendLine(
+                        `Core ${view.coreId}: head_offset=${view.core.head_offset} ` +
+                            `head_valid=${view.core.head_valid} buffers=${buffers.length}`
+                    );
+                } else {
+                    const bytes = view.epochs.reduce((acc, [, linear]) => acc + (linear?.data.length ?? 0), 0);
+                    channel.appendLine(
+                        `Core ${view.coreId}: stream epochs=${view.epochs.length} bytes=${bytes} ` +
+                            `end=${view.note.stream_end ?? 'n/a'}`
+                    );
+                }
             }
             try {
                 const config = this.getTraceConfig();
@@ -191,7 +200,7 @@ export class TraceFrontend {
             }
             channel.show(true);
             vscode.window.showInformationMessage(
-                `Trace capture loaded: ${session.chip}, ${cap.cores.length} core(s).`
+                `Trace capture loaded: ${session.chip}, ${coreIds.length} core(s).`
             );
         } catch (error) {
             const message = error instanceof Error ? error.message : String(error);
@@ -338,9 +347,14 @@ export class TraceFrontend {
         }
         const config = this.getTraceConfig();
         const timeoutMs = typeof config.captureTimeoutMs === 'number' ? config.captureTimeoutMs : undefined;
-        const mode = config.mode === 'loop' ? 'loop' : 'loop';
+        const mode = config.mode === 'stream' ? 'stream' : 'loop';
+        const coreMask =
+            typeof config.captureCoreMask === 'number' && Number.isInteger(config.captureCoreMask) && config.captureCoreMask > 0
+                ? config.captureCoreMask
+                : undefined;
+        const pollMs = typeof config.capturePollMs === 'number' ? config.capturePollMs : undefined;
         try {
-            await this.traceRequest('trace-start', { file, timeoutMs, mode });
+            await this.traceRequest('trace-start', { file, timeoutMs, mode, coreMask, pollMs });
             this.lastCaptureFile = file;
             vscode.window.showInformationMessage(`Trace capture started: ${file}`);
         } catch (error) {

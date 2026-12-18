@@ -9,7 +9,20 @@ import { Capture } from './base';
 import * as coredump from './coredump';
 import * as espt from './espt';
 
-export { Capture, ContainerError, TraceBuffer, traceBufferFromRecord, validateCapture, validateTraceBuffer } from './base';
+export {
+    Capture,
+    ContainerError,
+    Epoch,
+    StreamCore,
+    StreamStatus,
+    TerminalCore,
+    TraceBuffer,
+    epochBuffer,
+    traceBufferFromRecord,
+    traceBufferFromStream,
+    validateCapture,
+    validateTraceBuffer,
+} from './base';
 export * as coredump from './coredump';
 export * as espt from './espt';
 

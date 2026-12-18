@@ -14,14 +14,14 @@ import { LayeredImage } from './elf/layered';
 import { SourceResolver } from './elf/resolver';
 import { PrefetchedResolver, resolveSourceLines } from './elf/addr2lineResolver';
 import { resolveSourceLinesWithGdb } from './elf/gdbResolver';
-import { formatDiagnostic, formatEvent, formatNote, formatRawBuffer, GapCoalescer } from './exporters/text';
+import { formatDiagnostic, formatEpochBuffers, formatEvent, formatNote, formatRawBuffer, GapCoalescer } from './exporters/text';
 import { pyJson } from './exporters/_format';
 import { formatHistory, historyToDict } from './exporters/history';
 import { formatFaultOrigin } from './exporters/origin';
 import { formatStats } from './exporters/statsText';
 import { formatFolded, profileToSpeedscope } from './exporters/profile';
 import { TraceEvent, TraceTrap } from './ir/events';
-import { CoreView, Session, UsageError, iterCores, openSession } from './session';
+import { CoreView, Session, UsageError, captureCoreIds, iterCores, openSession } from './session';
 import { RomStatus, resolveRomElf, romElfFileRevision } from './elf/rom';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -188,7 +188,7 @@ function prepareCores(capturePath: string, options: CommandOptions): { session: 
     }
     const views = [...iterCores(session, options.core)];
     if (!views.length) {
-        const ids = session.cap.cores.map((c) => String(c.core_id)).join(', ') || '(none)';
+        const ids = captureCoreIds(session.cap).map(String).join(', ') || '(none)';
         throw new Error(`no core matched --core ${options.core}. Present cores ${ids}.`);
     }
     return { session, cores: views };
@@ -252,7 +252,7 @@ function summaryLine(cores: PreparedCore[]): string {
     const cap = first.view.session.cap;
     const captures = new Set(cores.map((c) => c.view.session.cap.source_path)).size;
     const source = captures === 1 ? cap.source_path : `${captures} captures`;
-    const ids = [...new Set(cores.map((c) => c.view.core.core_id))].join(',');
+    const ids = [...new Set(cores.map((c) => c.view.coreId))].join(',');
     const sum = (pick: (d: TraceDiagnostic) => number) => cores.reduce((acc, c) => acc + pick(c.diag), 0);
     return (
         `esp-riscv-trace: ${source} chip=${first.view.session.chip} cores=[${ids}] ` +
@@ -304,21 +304,27 @@ export async function decodeCapture(capturePath: string, options: CommandOptions
 }
 
 function writeHeader(lines: string[], view: CoreView, command: string, first: boolean, debug: boolean): void {
-    /** Write one core's capture header, with its raw buffer under `debug`. */
+    /** Write one core's capture header, with its raw buffer or epochs under `debug`. */
     if (!first) {
         lines.push('');
     }
     lines.push(...formatNote(view.note, command));
-    if (debug) {
-        const core = view.core;
-        lines.push(
-            ...formatRawBuffer(core.raw, {
-                head_offset: core.head_offset,
-                head_valid: core.head_valid,
-                core_id: core.core_id,
-            })
-        );
+    if (!debug) {
+        return;
     }
+    const core = view.core;
+    if (core === undefined) {
+        const epochs = view.epochs.map(([seq, linear]) => [seq, linear?.data ?? Buffer.alloc(0)] as const);
+        lines.push(...formatEpochBuffers(epochs, view.coreId));
+        return;
+    }
+    lines.push(
+        ...formatRawBuffer(core.raw, {
+            head_offset: core.head_offset,
+            head_valid: core.head_valid,
+            core_id: core.core_id,
+        })
+    );
 }
 
 function* lastBeforeFault(lines: string[], events: Iterable<TraceEvent>, last: number): Generator<TraceEvent> {
@@ -383,17 +389,17 @@ export async function statsCapture(capturePath: string, options: CommandOptions 
             writeHeader(lines, prepared[i].view, 'stats', i === 0, debug);
         }
         const merged = mergeStatsSnapshots(snaps);
-        const label = `cores=${prepared.map((p) => p.view.core.core_id).join(',')}`;
+        const label = `cores=${prepared.map((p) => p.view.coreId).join(',')}`;
         lines.push(...formatStats(merged, { top, per_block: perBlock, label }));
         for (const p of prepared) {
-            lines.push('', `# core-diagnostic   core=${p.view.core.core_id}`);
+            lines.push('', `# core-diagnostic   core=${p.view.coreId}`);
             lines.push(...formatDiagnostic(p.diag));
         }
     } else {
         for (let i = 0; i < prepared.length; i++) {
             const p = prepared[i];
             writeHeader(lines, p.view, 'stats', i === 0, debug);
-            lines.push(...formatStats(snaps[i], { top, per_block: perBlock, label: `core=${p.view.core.core_id}` }));
+            lines.push(...formatStats(snaps[i], { top, per_block: perBlock, label: `core=${p.view.coreId}` }));
             lines.push(...formatDiagnostic(p.diag));
         }
     }
@@ -417,7 +423,7 @@ export async function historyCapture(capturePath: string, options: CommandOption
     const lines: string[] = [];
     if (options.asJson) {
         const coresJson = prepared.map((p, i) => ({
-            core: p.view.core.core_id,
+            core: p.view.coreId,
             chip: p.view.note.chip,
             source: p.view.note.source,
             elf_sha256_status: String(p.view.note.elf_sha_status),
@@ -436,7 +442,7 @@ export async function historyCapture(capturePath: string, options: CommandOption
             writeHeader(lines, p.view, 'history', i === 0, false);
             lines.push(
                 ...formatHistory(histories[i], p.view.session.image, p.resolver, {
-                    label: `core=${p.view.core.core_id}`,
+                    label: `core=${p.view.coreId}`,
                 })
             );
             lines.push(...formatDiagnostic(p.diag));
@@ -460,7 +466,7 @@ export async function profileCapture(capturePath: string, options: CommandOption
     }
     const byCore = new Map<number, Profile[]>();
     for (let i = 0; i < prepared.length; i++) {
-        const id = prepared[i].view.core.core_id;
+        const id = prepared[i].view.coreId;
         const list = byCore.get(id) ?? [];
         list.push(profiles[i]);
         byCore.set(id, list);
@@ -502,11 +508,11 @@ export async function originCapture(capturePath: string, options: CommandOptions
             builder.push(ev);
         }
         const win = builder.close();
-        const coreRegs = options.registersByCore?.get(p.view.core.core_id) ?? options.registers;
+        const coreRegs = options.registersByCore?.get(p.view.coreId) ?? options.registers;
         writeHeader(lines, p.view, 'origin', i === 0, false);
         lines.push(
             ...formatFaultOrigin(win, p.view.session.image, p.resolver, {
-                label: `core=${p.view.core.core_id}`,
+                label: `core=${p.view.coreId}`,
                 registers: coreRegs,
                 registerNote: options.registerNote,
             })
@@ -534,7 +540,7 @@ export async function analyzeCapture(capturePath: string, options: CommandOption
             originBuilder.push(ev);
         }
         cores.push({
-            coreId: p.view.core.core_id,
+            coreId: p.view.coreId,
             note: p.view.note,
             diag: p.diag,
             events: p.events,

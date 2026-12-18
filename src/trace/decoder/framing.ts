@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Ported from esp-riscv-trace esp_riscv_trace/decoder/framing.py (Apache-2.0).
 
-import { LinearizedBuffer, Segment, sliceSegment } from './ring';
+import { LinearizedBuffer, sliceSegment } from './ring';
 
 export const HEADER_SIZE = 1;
 export const INDEX_SIZE = 2;
@@ -83,8 +83,11 @@ function makeEvent(
  * Physical wrap is reported separately from an execution gap. Each
  * physical region is framed independently because ESP trace memory does
  * not guarantee that a packet continues across the physical wrap.
+ *
+ * ``offset`` is added to every stream offset, for a buffer that follows
+ * others in the stream of its core.
  */
-export function frame(ring: LinearizedBuffer): FramingResult {
+export function frame(ring: LinearizedBuffer, offset = 0): FramingResult {
     const frames: Frame[] = [];
     const events: FramingEvent[] = [];
 
@@ -93,7 +96,7 @@ export function frame(ring: LinearizedBuffer): FramingResult {
             makeEvent(
                 FramingEventKind.TRACE_LOST,
                 0,
-                0,
+                offset,
                 'hardware reported encoder FIFO overflow'
             )
         );
@@ -104,7 +107,7 @@ export function frame(ring: LinearizedBuffer): FramingResult {
             makeEvent(
                 FramingEventKind.WRAP_BOUNDARY,
                 1,
-                ring.seam,
+                offset + ring.seam,
                 'circular trace memory wraps here'
             )
         );
@@ -115,7 +118,7 @@ export function frame(ring: LinearizedBuffer): FramingResult {
     ring.segments.forEach((seg, segIdx) => {
         const result = walkSegment(
             segIdx,
-            seg,
+            offset + seg.start,
             sliceSegment(ring, seg),
             frames,
             events,
@@ -135,9 +138,10 @@ export function frame(ring: LinearizedBuffer): FramingResult {
     return { frames, events, ring };
 }
 
+/** Frame one physical region, ``data``, that starts at stream offset ``start``. */
 function walkSegment(
     segIdx: number,
-    seg: Segment,
+    start: number,
     data: Buffer,
     framesOut: Frame[],
     eventsOut: FramingEvent[],
@@ -150,9 +154,9 @@ function walkSegment(
             makeEvent(
                 FramingEventKind.NO_ANCHOR,
                 segIdx,
-                seg.start,
+                start,
                 'no anchor found in this physical region',
-                seg.length
+                data.length
             )
         );
     }
@@ -171,7 +175,7 @@ function walkSegment(
                 makeEvent(
                     FramingEventKind.ALIGNMENT_LOST,
                     segIdx,
-                    seg.start,
+                    start,
                     `cannot reconstruct ${tagStart} bytes before the first verified packet boundary`,
                     tagStart
                 )
@@ -183,9 +187,9 @@ function walkSegment(
             makeEvent(
                 FramingEventKind.FRAMING_ERROR,
                 segIdx,
-                seg.start,
+                start,
                 'cannot establish packet alignment in physical region',
-                seg.length
+                data.length
             )
         );
         return { previousIndex: undefined, endedCleanly: false };
@@ -202,7 +206,7 @@ function walkSegment(
             makeEvent(
                 FramingEventKind.ANCHOR_FOUND,
                 segIdx,
-                seg.start + anchor,
+                start + anchor,
                 `clean packet boundary after ${anchor - tagStart}-byte anchor tag`,
                 anchor - tagStart
             )
@@ -225,7 +229,7 @@ function walkSegment(
                 makeEvent(
                     FramingEventKind.FRAMING_ERROR,
                     segIdx,
-                    seg.start + off,
+                    start + off,
                     `invalid packet length ${plen} (expected ${PACKET_MIN_LEN}..${PACKET_MAX_LEN})`,
                     end - off
                 )
@@ -237,7 +241,7 @@ function walkSegment(
                 makeEvent(
                     FramingEventKind.PARTIAL_FRAME,
                     segIdx,
-                    seg.start + off,
+                    start + off,
                     `frame cannot be reconstructed (${end - off} of ${plen} bytes at physical-region end)`,
                     end - off
                 )
@@ -249,7 +253,7 @@ function walkSegment(
                 makeEvent(
                     FramingEventKind.FRAMING_ERROR,
                     segIdx,
-                    seg.start + off,
+                    start + off,
                     `reserved bits set in header 0x${header.toString(16).padStart(2, '0')}`,
                     end - off
                 )
@@ -268,7 +272,7 @@ function walkSegment(
                     makeEvent(
                         FramingEventKind.INDEX_JUMP,
                         segIdx,
-                        seg.start + off,
+                        start + off,
                         `packet index jump. prev=${previousIndex} got=${packetIndex} expected=${expected} missing_packets=${forwardGap}`
                     )
                 );
@@ -278,7 +282,7 @@ function walkSegment(
 
         framesOut.push({
             segment_index: segIdx,
-            stream_offset: seg.start + off,
+            stream_offset: start + off,
             length: plen,
             packet_index: packetIndex,
             payload,

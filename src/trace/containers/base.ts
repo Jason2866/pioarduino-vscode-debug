@@ -42,6 +42,44 @@ export interface Capture {
     app_elf_sha256: Buffer | undefined;
     cores: TraceBuffer[];
     fifo_emptied: boolean | undefined; // undefined when the container has no END status
+    /** Every CORE_DESC of a version 2 stream, in file order. */
+    stream_cores?: StreamCore[];
+    /** Every streamed bank in file order. */
+    epochs?: Epoch[];
+    /** End of a version 2 stream, undefined unless the container is one. */
+    stream?: StreamStatus;
+}
+
+/** One core a version 2 stream describes, whether or not it wrote any bank. */
+export interface StreamCore {
+    core_id: number;
+    desc: abi.CoreDesc;
+    encoder_params: abi.EncoderParams | undefined;
+}
+
+/** One streamed bank of one core, in file order. */
+export interface Epoch {
+    core: StreamCore;
+    core_id: number;
+    seq: number;
+    raw: Buffer;
+}
+
+/** One core's entry of the TERMINAL record, RVOC values or 0xFF when unknown. */
+export interface TerminalCore {
+    core_id: number;
+    state: number;
+    error: number;
+    last_seq: number;
+}
+
+/** End of a version 2 stream. */
+export interface StreamStatus {
+    /** TERMINAL status, undefined when the file has no TERMINAL record. */
+    status: number | undefined;
+    terminal_cores: TerminalCore[];
+    /** Offset and byte count of a partial final record that was dropped. */
+    truncated_tail: [number, number] | undefined;
 }
 
 type CoreLike = Pick<
@@ -95,6 +133,51 @@ export function traceBufferFromRecord(
     };
     validateTraceBuffer(buf);
     return buf;
+}
+
+/**
+ * Build a linear buffer of streamed bytes whose capacity and head are their length.
+ *
+ * The descriptor flags are the hardware state at stream start, not after this bank, so the buffer leaves its
+ * flags clear.
+ */
+export function traceBufferFromStream(
+    desc: abi.CoreDesc,
+    raw: Buffer,
+    params: abi.EncoderParams | undefined
+): TraceBuffer {
+    const buf: TraceBuffer = {
+        core_id: desc.core_id,
+        raw,
+        capacity: raw.length,
+        head_offset: raw.length,
+        memory_mode: abi.MemoryMode.LINEAR,
+        wrap_state: abi.WrapState.NOT_WRAPPED,
+        packet_format: desc.packet_format,
+        address_mode: desc.address_mode,
+        fifo_status_raw: desc.fifo_status_raw,
+        intr_status_raw: desc.intr_status_raw,
+        owner: desc.owner,
+        state: desc.state,
+        head_valid: true,
+        fifo_empty: false,
+        memory_full: false,
+        fifo_overflow: false,
+        encoder_params: params,
+        segment_index: undefined,
+        resync_mode: desc.resync_mode,
+        resync_threshold: desc.resync_threshold,
+    };
+    validateTraceBuffer(buf);
+    return buf;
+}
+
+/** Return the bank as a linear buffer, undefined when it has no bytes. */
+export function epochBuffer(epoch: Epoch): TraceBuffer | undefined {
+    if (epoch.raw.length === 0) {
+        return undefined;
+    }
+    return traceBufferFromStream(epoch.core.desc, epoch.raw, epoch.core.encoder_params);
 }
 
 export function validateTraceBuffer(buf: TraceBuffer): void {

@@ -291,12 +291,24 @@ export class GDBDebugSession extends DebugSession {
                     this.sendErrorResponse(response, 112, 'trace-start requires a file argument.');
                     return;
                 }
-                const mode = args.mode === 'loop' ? 'loop' : 'loop';
-                const timeout =
-                    typeof args.timeoutMs === 'number' && Number.isFinite(args.timeoutMs) && args.timeoutMs > 0
-                        ? ` ${Math.floor(args.timeoutMs)}`
-                        : '';
-                monitorCmd = `esp riscv_trace start ${mode} ${quotePath(args.file)}${timeout}`;
+                const mode = args.mode === 'stream' ? 'stream' : 'loop';
+                const positiveInt = (v: unknown): number | undefined =>
+                    typeof v === 'number' && Number.isFinite(v) && v > 0 ? Math.floor(v) : undefined;
+                // Options follow the file: start <loop|stream> <file> [-duration <ms>] [-cores <mask>] [-poll <ms>]
+                let options = '';
+                const duration = positiveInt(args.timeoutMs);
+                if (duration !== undefined) {
+                    options += ` -duration ${duration}`;
+                }
+                const cores = positiveInt(args.coreMask);
+                if (cores !== undefined) {
+                    options += ` -cores 0x${cores.toString(16)}`;
+                }
+                const poll = positiveInt(args.pollMs);
+                if (mode === 'stream' && poll !== undefined) {
+                    options += ` -poll ${poll}`;
+                }
+                monitorCmd = `esp riscv_trace start ${mode} ${quotePath(args.file)}${options}`;
                 break;
             }
             case 'trace-stop':

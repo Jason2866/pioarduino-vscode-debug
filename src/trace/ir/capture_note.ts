@@ -64,4 +64,9 @@ export interface TraceCaptureNote {
     fifo_emptied?: boolean;
     abi_major?: number;
     abi_minor?: number;
+    /** TERMINAL status or unterminated, undefined unless the capture is a stream. */
+    stream_end?: string;
+    /** RVOC state and error from the TERMINAL entry of this core. */
+    end_state?: string;
+    end_error?: string;
 }

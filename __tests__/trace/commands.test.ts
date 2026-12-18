@@ -118,6 +118,48 @@ parityDescribe('trace commands parity with upstream esp-riscv-trace', () => {
         });
         expect(normalize(result.lines.join('\n') + '\n')).toBe(golden('profile_c5_panic_folded.txt'));
     });
+
+    // Version 2 stream captures (OpenOCD `esp riscv_trace start stream`), goldens from upstream v0.4.0
+    test('decode --last 50 on esp32c5 stream panic', async () => {
+        const result = await decodeCapture(rel('esp32c5_stream_panic.esptrace'), {
+            elfPath: rel('esp32c5_stream.elf'),
+            addr2linePath: addr2linePath(),
+            last: 50,
+            quiet: true,
+            warn: () => undefined,
+        });
+        expect(normalize(result.lines.join('\n') + '\n')).toBe(golden('decode_c5_stream_panic_last50.txt'));
+    });
+
+    test('stats on dual-core esp32s31 stream stop', async () => {
+        const result = await statsCapture(rel('esp32s31_stream_stop.esptrace'), {
+            elfPath: rel('esp32s31_stream.elf'),
+            addr2linePath: addr2linePath(),
+            quiet: true,
+            warn: () => undefined,
+        });
+        expect(normalize(result.lines.join('\n') + '\n')).toBe(golden('stats_s31_stream_stop.txt'));
+    });
+
+    test('history text on esp32c6 stream panic', async () => {
+        const result = await historyCapture(rel('esp32c6_stream_panic.esptrace'), {
+            elfPath: rel('esp32c6_stream.elf'),
+            addr2linePath: addr2linePath(),
+            quiet: true,
+            warn: () => undefined,
+        });
+        expect(normalize(result.lines.join('\n') + '\n')).toBe(golden('history_c6_stream_panic.txt'));
+    });
+
+    test('profile folded on esp32c5 stream stop', async () => {
+        const result = await profileCapture(rel('esp32c5_stream_stop.esptrace'), {
+            elfPath: rel('esp32c5_stream.elf'),
+            addr2linePath: addr2linePath(),
+            quiet: true,
+            warn: () => undefined,
+        });
+        expect(normalize(result.lines.join('\n') + '\n')).toBe(golden('profile_c5_stream_stop_folded.txt'));
+    });
 });
 
 describe('trace commands without addr2line', () => {

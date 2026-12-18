@@ -99,8 +99,8 @@ describe('containers/espt', () => {
         });
 
         it('rejects an unsupported version', () => {
-            const tmp = mutatedEspt((d) => d.writeUInt16LE(2, 4));
-            expect(() => espt.load(tmp)).toThrow(/ESPT version 2/);
+            const tmp = mutatedEspt((d) => d.writeUInt16LE(3, 4));
+            expect(() => espt.load(tmp)).toThrow(/ESPT version 3, this decoder supports 1 and 2/);
         });
 
         it('rejects an invalid header size', () => {

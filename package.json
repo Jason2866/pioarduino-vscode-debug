@@ -143,8 +143,12 @@
         "platformio-debug.trace.mode": {
           "type": "string",
           "default": "loop",
-          "enum": ["loop"],
-          "description": "Trace capture mode sent to OpenOCD trace start."
+          "enum": ["loop", "stream"],
+          "enumDescriptions": [
+            "Ring buffer that keeps the latest trace, read when the capture stops.",
+            "OpenOCD reads each full bank while the target runs and appends it to the file, so the buffer size does not limit the capture. Needs OpenOCD v0.12.0-esp32-20261216 or newer."
+          ],
+          "description": "Trace capture mode sent to OpenOCD `esp riscv_trace start`."
         },
         "platformio-debug.trace.autoDecodeOnStop": {
           "type": "boolean",
@@ -211,7 +215,19 @@
           "type": "number",
           "default": 0,
           "minimum": 0,
-          "description": "Loop-capture duration in milliseconds sent to OpenOCD trace start. 0 uses the firmware default."
+          "description": "Capture duration in milliseconds, sent as `-duration` to OpenOCD trace start. 0 captures until the trace is stopped."
+        },
+        "platformio-debug.trace.captureCoreMask": {
+          "type": ["integer", "null"],
+          "default": null,
+          "minimum": 1,
+          "description": "Mask of the cores to capture, sent as `-cores` to OpenOCD trace start (for example 2 for core 1 only). Null captures every traced core."
+        },
+        "platformio-debug.trace.capturePollMs": {
+          "type": "number",
+          "default": 0,
+          "minimum": 0,
+          "description": "Stream capture only: bank poll period in milliseconds, sent as `-poll` to OpenOCD trace start. 0 uses the OpenOCD default (10 ms)."
         },
         "platformio-debug.trace.historyJson": {
           "type": "boolean",

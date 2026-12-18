@@ -36,7 +36,7 @@ From a capture, the extension reconstructs the executed RISC-V instruction strea
 ### Requirements
 - **Firmware ELF** built with debug symbols (`-g`) and `CONFIG_ESP_RISCV_TRACE_ENABLE` enabled in `sdkconfig` for trace-enabled firmware / core dumps.
 - **RISC-V Toolchain** (`riscv32-esp-elf-addr2line` and/or `riscv32-esp-elf-gdb`) for resolving program counters to `file:line` source locations. These are auto-detected from your PlatformIO/pioarduino packages directory.
-- **Live Capture (optional):** Requires firmware built with `CONFIG_ESP_RISCV_TRACE_OPENOCD` enabled and `CONFIG_ESP_RISCV_TRACE_AUTOSTART` disabled, plus an `openocd-esp32` build that includes the `esp riscv_trace` command. If your installed OpenOCD does not yet include `esp riscv_trace`, you can still decode existing `.esptrace` files and trace-enabled core-dump ELFs.
+- **Live Capture (optional):** Requires firmware built with `CONFIG_ESP_RISCV_TRACE_OPENOCD` enabled and `CONFIG_ESP_RISCV_TRACE_AUTOSTART` disabled, plus `openocd-esp32` **v0.12.0-esp32-20261216 or newer** (the first release with `esp riscv_trace`). With an older OpenOCD you can still decode existing `.esptrace` files and trace-enabled core-dump ELFs.
 
 ---
 
@@ -81,10 +81,24 @@ Open the Command Palette (`Cmd+Shift+P` / `Ctrl+Shift+P`) and search for `Platfo
 When an active `platformio-debug` session is running:
 
 1. Run **Trace: Probe OpenOCD Trace Support** to verify whether your `openocd` binary supports `esp riscv_trace`.
-2. Run **Trace: Start Capture** and choose a destination `.esptrace` file (defaults to `.pio/debug-trace/`).
-3. Run or reproduce the issue on your target, then run **Trace: Stop Capture**.
-4. Run **Trace: Dump Capture** to flush the trace buffer to disk.
-5. If `platformio-debug.trace.autoDecodeOnStop` is enabled, the extension automatically decodes the last saved capture file on dump, halt, or session termination. Note that terminating a debug session does **not** trigger a dump—always stop or dump the capture before ending the session so the file exists on disk.
+2. Run **Trace: Start Capture** and choose a destination `.esptrace` file (defaults to `.pio/debug-trace/`). The extension sends `esp riscv_trace start <mode> <file> [-duration <ms>] [-cores <mask>] [-poll <ms>]` built from the settings below.
+3. Run or reproduce the issue on your target, then run **Trace: Stop Capture**. Stopping writes the `.esptrace` file. With `captureTimeoutMs` set, OpenOCD stops by itself after that time, but you still run **Stop Capture** to write the file.
+4. **Trace: Dump Capture** is for traces OpenOCD did not start: a capture the application stopped itself, or the buffer after a panic. OpenOCD refuses a dump while its own capture runs.
+5. If `platformio-debug.trace.autoDecodeOnStop` is enabled, the extension automatically decodes the last saved capture file on dump, halt, or session termination. Terminating a debug session does **not** write the file, so stop the capture before ending the session.
+
+### Capture modes
+
+| Mode | What you get |
+|---|---|
+| `loop` (default) | The trace buffer is a ring that keeps the latest trace and is read when the capture stops. You get the last few milliseconds before the stop. |
+| `stream` | Each core writes into two banks. OpenOCD reads every full bank while the target runs and appends it to the file, so the capture is not limited by the buffer size. Each bank switch leaves a short gap in the trace, shown as an `epoch_boundary` gap. |
+
+Stream-mode notes from the OpenOCD manual:
+
+- Each core needs its trace interrupt and a buffer of at least 16 bytes in internal RAM.
+- When both banks of a core are full, the core waits for OpenOCD with interrupts masked. Over USB-JTAG this starts at about 110 KiB/s of trace for all cores together. With a 1 kHz FreeRTOS tick even an idle application traces close to that rate, so use a 100 Hz tick. Timing-dependent code such as Wi-Fi can fail when the application is throttled.
+- OpenOCD disables the watchdogs at start; the application must not enable them again. Light sleep is not supported.
+- A stream file ends with a `TERMINAL` record that holds the end status: `stop`, `panic`, `target_error`, `reset`, `tag_mismatch` or `protocol`. The decoder shows it in the header (`# stream end=…`) and warns when the end is not `stop`, when a core ended with an error, or when the file has no `TERMINAL` record (for example because OpenOCD exited). Banks written before the failure can still be decoded.
 
 ---
 
@@ -97,8 +111,10 @@ All settings live under `platformio-debug.trace.*` in VS Code Settings:
 | `platformio-debug.trace.enabled` | `true` | Enable or disable ESP32 RISC-V trace commands, sidebar view, and auto-decode. |
 | `platformio-debug.trace.captureDir` | `".pio/debug-trace"` | Directory for saving trace captures (relative to workspace root or absolute). |
 | `platformio-debug.trace.core` | `null` | Core ID filter (`0`, `1`, …). `null` decodes all cores in the capture. |
-| `platformio-debug.trace.mode` | `"loop"` | Capture mode sent to OpenOCD `trace start`. |
-| `platformio-debug.trace.captureTimeoutMs` | `0` | Loop-capture duration in milliseconds (`0` uses firmware default). |
+| `platformio-debug.trace.mode` | `"loop"` | Capture mode sent to OpenOCD `trace start`: `"loop"` or `"stream"`. |
+| `platformio-debug.trace.captureTimeoutMs` | `0` | Capture duration in milliseconds, sent as `-duration` (`0` captures until **Stop Capture**). |
+| `platformio-debug.trace.captureCoreMask` | `null` | Mask of the cores to capture, sent as `-cores` (e.g. `2` for core 1 only). `null` captures every traced core. |
+| `platformio-debug.trace.capturePollMs` | `0` | Stream mode only: bank poll period in milliseconds, sent as `-poll` (`0` uses the OpenOCD default of 10 ms). |
 | `platformio-debug.trace.autoDecodeOnStop` | `false` | Automatically decode the last capture when a dump finishes, target halts, or debug session terminates. |
 | `platformio-debug.trace.elfPath` | `""` | Firmware ELF override. Empty auto-detects from the active debug session or `.pio/build/<env>/`. |
 | `platformio-debug.trace.chip` | `""` | Chip override (e.g. `esp32c5`, `esp32c6`). Empty auto-detects from the ELF/board. |
@@ -121,4 +137,6 @@ All settings live under `platformio-debug.trace.*` in VS Code Settings:
 - **Missing source file/line columns:** Run **Trace: Resolve Context** and check the `PlatformIO Debug Trace` output channel to confirm `addr2linePath` (or `gdbPath` fallback) and `elfPath` were found.
 - **"ELF SHA mismatch" warning:** The capture was recorded from a different firmware build than the ELF currently selected. Point `platformio-debug.trace.elfPath` to the exact ELF flashed to the device.
 - **Clicking a source link says "Source file not found":** Source paths are resolved against your workspace root, ELF directory, PlatformIO framework packages (`framework-espidf`, `framework-arduinoespressif32`), and `IDF_PATH`. Ensure the matching project/framework sources exist locally.
-- **OpenOCD does not recognize `esp riscv_trace`:** Your installed `tool-openocd-esp32` does not include the `esp riscv_trace` command. Upgrade `tool-openocd-esp32` when available (and ensure your firmware has `CONFIG_ESP_RISCV_TRACE_OPENOCD` enabled and `CONFIG_ESP_RISCV_TRACE_AUTOSTART` disabled), or use coredump ELFs / `.esptrace` files for offline decoding.
+- **OpenOCD does not recognize `esp riscv_trace`:** Your installed `tool-openocd-esp32` is older than v0.12.0-esp32-20261216. Upgrade it (and ensure your firmware has `CONFIG_ESP_RISCV_TRACE_OPENOCD` enabled and `CONFIG_ESP_RISCV_TRACE_AUTOSTART` disabled), or use coredump ELFs / `.esptrace` files for offline decoding.
+- **"Firmware has no RISC-V trace descriptor":** The firmware was built without `CONFIG_ESP_RISCV_TRACE_OPENOCD`.
+- **Stream capture slows the application or Wi-Fi fails:** The trace rate exceeds what OpenOCD can drain. Lower the FreeRTOS tick to 100 Hz, capture fewer cores with `captureCoreMask`, or use `loop` mode.
