@@ -73,6 +73,10 @@ export class TraceFrontend {
                 }
             }),
             vscode.debug.onDidTerminateDebugSession((session) => {
+                if (session.type === 'platformio-debug') {
+                    // OpenOCD drops a running capture with its session
+                    this.treeProvider.setCaptureState(undefined);
+                }
                 this.treeProvider.refresh();
                 if (
                     session.type === 'platformio-debug' &&
@@ -356,6 +360,7 @@ export class TraceFrontend {
         try {
             await this.traceRequest('trace-start', { file, timeoutMs, mode, coreMask, pollMs });
             this.lastCaptureFile = file;
+            this.treeProvider.setCaptureState({ file, mode, startedAt: Date.now() });
             vscode.window.showInformationMessage(`Trace capture started: ${file}`);
         } catch (error) {
             const message = error instanceof Error ? error.message : String(error);
@@ -370,7 +375,22 @@ export class TraceFrontend {
         const channel = this.requireOutputChannel();
         try {
             await this.traceRequest('trace-stop');
-            vscode.window.showInformationMessage('Trace capture stopped.');
+            this.treeProvider.setCaptureState(undefined);
+            const file = this.lastCaptureFile;
+            if (file === undefined || !fs.existsSync(file)) {
+                vscode.window.showInformationMessage('Trace capture stopped.');
+                return;
+            }
+            if (this.getTraceConfig().autoDecodeOnStop === true) {
+                void this.runTraceAnalysisForFile('decode', file, {}, true);
+            }
+            const choice = await vscode.window.showInformationMessage(
+                `Trace capture stopped: ${path.basename(file)}`,
+                'Open in Inspector'
+            );
+            if (choice === 'Open in Inspector') {
+                await this.openInspectorWithCapture(true, file);
+            }
         } catch (error) {
             const message = error instanceof Error ? error.message : String(error);
             channel.appendLine(`Trace stop failed: ${message}`);
@@ -564,7 +584,7 @@ export class TraceFrontend {
         await this.openInspectorWithCapture(false);
     }
 
-    private async openInspectorWithCapture(forcePick: boolean): Promise<void> {
+    private async openInspectorWithCapture(forcePick: boolean, captureFile?: string): Promise<void> {
         if (!this.ensureEnabled()) {
             return;
         }
@@ -572,7 +592,7 @@ export class TraceFrontend {
         const channel = this.requireOutputChannel();
         let analysis: TraceCaptureAnalysis | undefined = forcePick ? undefined : this.treeProvider.getCapture();
         if (!analysis) {
-            const file = await this.openCaptureFile('Select trace capture to inspect');
+            const file = captureFile ?? (await this.openCaptureFile('Select trace capture to inspect'));
             if (!file || gen !== this.inspectorGeneration) {
                 return;
             }

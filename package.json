@@ -19,7 +19,7 @@
       },
       {
         "command": "platformio-debug.trace.inspectCapture",
-        "title": "Trace: Inspect Capture",
+        "title": "Trace: Show Capture Header",
         "category": "PlatformIO Debug"
       },
       {
@@ -84,7 +84,7 @@
       },
       {
         "command": "platformio-debug.trace.loadCapture",
-        "title": "Trace: Load Capture into Inspector",
+        "title": "Trace: Open Capture in Inspector",
         "category": "PlatformIO Debug"
       },
       {

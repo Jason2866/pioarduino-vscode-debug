@@ -2,7 +2,7 @@
 
 **Target Branch**: `esp32_trace`  
 **Status**: Implemented  
-**Last Updated**: 2026-11-25
+**Last Updated**: 2026-12-18
 
 ---
 
@@ -251,3 +251,13 @@ package.json                           # Add openInspector/openLocation commands
 - Implement `TraceDocumentLinkProvider` in `src/frontend/trace_link_provider.ts` for untitled decode/origin documents.
 - Add setting `platformio-debug.trace.openInspectorOnDecode` (optional) and update `TraceFrontend` so `inspectCapture` / `decode` can refresh the TreeView automatically.
 - Run `npm run build` and `npm test`.
+
+## 10. Follow-up Polish (2026-12-18)
+
+- **Paging speed:** instruction rows and their search text are built once per core and cached (`coreRows`); page, filter and Jump to Fault reuse them. The filter input is debounced (200 ms) and each request carries a sequence number so stale pages are dropped. On a 288k-event stream capture a page change went from ~290 ms to under 1 ms, a filter from ~310 ms to ~5 ms.
+- **Stream captures:** `trace_format.ts` `streamStatus` / `epochBoundaryCount` drive an Overview banner, a separate Bank switches card (Gaps excludes them), and stream end, state and warning icons in the tree.
+- **Trap names:** `trapCauseLabel` adds the mcause name (`cause=2 (illegal instruction)`) to trap rows, Fault Origin and the tree.
+- **Instruction text:** `insnDisplayText` wraps upstream's `insnText` (unchanged for parity) and covers branches with aliases, Zba/Zbb/Zbs, Zcmp push/pop/mv, CSR aliases and names, F loads/stores, fence sets, atomics and system instructions. Checked against `riscv32-esp-elf-objdump` (esp-16.2.0_20261109) over the C5/C6/S31 stream ELFs; only Espressif PIE vector instructions stay as `.insn`.
+- **Inspector:** Overview shows likely cause, hint, gap and warning reasons, chip revision, packet format, buffer and wrap state. Instructions has a Range selector (last 50/200/1000 before the first fault, matching `decode --last`). Stats sorts by column and toggles functions/basic blocks. Profile is a zoomable flame graph (`buildFlameTree`, tiny frames merged) with Top stacks below.
+- **Tree:** clearer actions (Open Capture in Inspector, Show Capture Header, Show Loaded Capture), capture state (only Stop while recording, with mode and file), nested call history (`nestHistory`) with kind icons. Stop Capture offers Open in Inspector.
+- **Accessibility:** source links and flame frames are keyboard-focusable, tabs use `tablist`/`tab`/`tabpanel` roles with arrow-key navigation, sortable headers expose `aria-sort`.

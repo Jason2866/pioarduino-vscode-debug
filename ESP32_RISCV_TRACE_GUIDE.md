@@ -52,16 +52,16 @@ From a capture, the extension reconstructs the executed RISC-V instruction strea
 ### Option A: Using the ESP32 Trace Sidebar & Inspector
 1. Open the **Run and Debug** view in VS Code (`Cmd+Shift+D` / `Ctrl+Shift+D`).
 2. Locate the **ESP32 Trace** panel.
-3. Click **Load Capture into Inspector…** (or run **PlatformIO Debug: Trace: Open Trace Inspector** from the Command Palette).
+3. Click **Open Capture in Inspector…** (or run **PlatformIO Debug: Trace: Open Capture in Inspector** from the Command Palette).
 4. Select your `.esptrace` or coredump `.elf` file.
 5. Explore the capture:
-   - **Sidebar TreeView**: Expand **Diagnostics**, **Fault & Origin**, **Top Hotspots**, and **Call History**. Click any item with a `file:line` label to jump straight to that source line in the editor.
+   - **Sidebar TreeView**: Expand **Diagnostics**, **Fault & Origin**, **Top Hotspots**, and **Call History** (nested by call depth). Click any item with a `file:line` label to jump straight to that source line in the editor. Stream captures show how the stream ended, with a warning icon when it did not stop cleanly.
    - **Webview Inspector**:
-     - **Overview**: Capture metadata, core selector, ELF SHA-256 verification status, and diagnostic counts (instructions, syncs, traps, gaps, warnings).
-     - **Instructions**: Paged (500 rows/page) disassembled RISC-V instruction stream. Use the filter box (search by PC, symbol, mnemonic, or gap reason) or click **Jump to Fault**.
+     - **Overview**: Diagnostic counts (instructions, syncs, traps, gaps, warnings), the likely cause and gap reasons, and capture details (chip revision, packet format, buffer and wrap state, ELF SHA-256 check, ROM ELF). For stream captures, a banner shows how the stream ended, and bank switches are counted separately from gaps.
+     - **Instructions**: Paged (500 rows/page) disassembled RISC-V instruction stream in objdump syntax. Use the filter box (search by PC, symbol, mnemonic, trap name or gap reason), **Range** to show only the last 50 / 200 / 1000 instructions before the fault, or **Jump to Fault**.
      - **History**: Indented call, trap, and return timeline. Export as Text or JSON.
-     - **Stats**: Ranked hotspot functions with execution counts and percentages.
-     - **Profile**: Call-stack sample breakdown. Click **Save Speedscope…** or **Save Folded…** to save a file for [speedscope.app](https://www.speedscope.app/).
+     - **Stats**: Hotspots by function or by basic block, with execution counts and percentages. Click a column header to sort.
+     - **Profile**: Flame graph of the call stacks; click a frame to zoom in and the breadcrumb to zoom out. **Top stacks** lists the heaviest stacks. Click **Save Speedscope…** or **Save Folded…** to save a file for [speedscope.app](https://www.speedscope.app/).
      - **Fault Origin**: Fault cause/EPC/TVAL, unreturned call stack, recent conditional branch outcomes (`taken` / `not taken`), and backward register provenance (when a halted debug session provides CPU registers).
 
 ### Option B: Using Command Palette Commands
@@ -70,9 +70,9 @@ Open the Command Palette (`Cmd+Shift+P` / `Ctrl+Shift+P`) and search for `Platfo
 | Command | Description |
 |---|---|
 | `Trace: Open Trace Inspector` | Opens the interactive Webview Inspector for the loaded (or newly selected) capture. |
-| `Trace: Load Capture into Inspector` | Prompts for a new capture file and loads it into the TreeView and Webview Inspector. |
+| `Trace: Open Capture in Inspector` | Prompts for a new capture file and loads it into the TreeView and Webview Inspector. |
 | `Trace: Clear Loaded Capture` | Clears the currently loaded capture from the TreeView and closes the inspector. |
-| `Trace: Inspect Capture` | Prints capture header, chip, ABI, and core buffer metadata to the `PlatformIO Debug Trace` output channel. |
+| `Trace: Show Capture Header` | Prints capture header, chip, ABI, and core buffer metadata to the `PlatformIO Debug Trace` output channel. |
 | `Trace: Decode Capture` | Decodes instructions (Full, or Last 50 / 200 / 1000 before fault) into an editor tab with clickable `file:line` links. |
 | `Trace: Show Stats` | Prints hotspot statistics to the output channel. |
 | `Trace: Show History` | Prints call/trap/return history (text or JSON) to the output channel. |
@@ -89,7 +89,7 @@ When an active `platformio-debug` session is running:
 
 1. Run **Trace: Probe OpenOCD Trace Support** to verify whether your `openocd` binary supports `esp riscv_trace`.
 2. Run **Trace: Start Capture** and choose a destination `.esptrace` file (defaults to `.pio/debug-trace/`). The extension sends `esp riscv_trace start <mode> <file> [-duration <ms>] [-cores <mask>] [-poll <ms>]` built from the settings below.
-3. Run or reproduce the issue on your target, then run **Trace: Stop Capture**. Stopping writes the `.esptrace` file. With `captureTimeoutMs` set, OpenOCD stops by itself after that time, but you still run **Stop Capture** to write the file.
+3. Run or reproduce the issue on your target, then run **Trace: Stop Capture**. Stopping writes the `.esptrace` file, and the notification offers **Open in Inspector**. While a capture runs, the sidebar shows it as recording and offers only **Stop Capture**. With `captureTimeoutMs` set, OpenOCD stops by itself after that time, but you still run **Stop Capture** to write the file.
 4. **Trace: Dump Capture** is for traces OpenOCD did not start: a capture the application stopped itself, or the buffer after a panic. OpenOCD refuses a dump while its own capture runs.
 5. If `platformio-debug.trace.autoDecodeOnStop` is enabled, the extension automatically decodes the last saved capture file on dump, halt, or session termination. Terminating a debug session does **not** write the file, so stop the capture before ending the session.
 

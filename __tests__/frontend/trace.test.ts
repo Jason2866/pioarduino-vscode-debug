@@ -1,3 +1,6 @@
+import * as path from 'path';
+import * as os from 'os';
+import * as fs from 'fs';
 import * as vscode from 'vscode';
 import { TraceFrontend } from '../../src/frontend/trace';
 import { resolveTraceContext } from '../../src/trace/pioToolchain';
@@ -284,6 +287,27 @@ describe('TraceFrontend', () => {
             await invoke('platformio-debug.trace.stopCapture');
             expect(session.customRequest).toHaveBeenCalledWith('trace-stop', {});
             expect(vscode.window.showInformationMessage).toHaveBeenCalledWith('Trace capture stopped.');
+        });
+
+        test('stopCapture after a start offers to open the written file in the inspector', async () => {
+            const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'trace-stop-'));
+            const file = path.join(tmp, 'run.esptrace');
+            try {
+                const session = debugSession();
+                (vscode.debug as any).activeDebugSession = session;
+                (vscode.window.showSaveDialog as jest.Mock).mockResolvedValue({ fsPath: file });
+                traceConfig = { mode: 'stream' };
+                await invoke('platformio-debug.trace.startCapture');
+                expect(session.customRequest).toHaveBeenCalledWith('trace-start', expect.objectContaining({ file, mode: 'stream' }));
+                fs.writeFileSync(file, 'ESPT');
+                await invoke('platformio-debug.trace.stopCapture');
+                expect(vscode.window.showInformationMessage).toHaveBeenCalledWith(
+                    'Trace capture stopped: run.esptrace',
+                    'Open in Inspector'
+                );
+            } finally {
+                fs.rmSync(tmp, { recursive: true, force: true });
+            }
         });
 
         test('stopCapture reports failures to the channel', async () => {

@@ -1,13 +1,14 @@
 import * as crypto from 'crypto';
 import * as path from 'path';
 import * as vscode from 'vscode';
-import { iterEntries } from '../trace/analysis/history';
+import { isFault, iterEntries } from '../trace/analysis/history';
 import { RegisterStep } from '../trace/analysis/origin';
 import { profileStacks } from '../trace/analysis/profile';
 import { UNRESOLVED_FILE } from '../trace/analysis/stats';
 import { TraceCaptureAnalysis, TraceCoreAnalysis } from '../trace/commands';
-import { decodeAt, insnText } from '../trace/decoder/semantics';
-import { TraceEvent } from '../trace/ir/events';
+import { decodeAt } from '../trace/decoder/semantics';
+import { InsnClass, TraceEvent } from '../trace/ir/events';
+import { epochBoundaryCount, insnDisplayText, streamStatus, trapCauseLabel } from './trace_format';
 
 export type TraceExportKind = 'decode' | 'stats' | 'historyJson' | 'historyText' | 'folded' | 'speedscope' | 'origin';
 
@@ -27,6 +28,8 @@ export interface InstructionRow {
 }
 
 export interface InstructionPageResult {
+    /** Events the window keeps when `lastBeforeFault` is set, undefined otherwise. */
+    window?: { start: number; end: number; instructions: number; endsAtFault: boolean };
     page: number;
     pageSize: number;
     totalPages: number;
@@ -43,6 +46,14 @@ export function escapeHtml(value: string): string {
         .replace(/'/g, '&#39;');
 }
 
+const INSN_CLASS_NAMES: Record<number, string> = {
+    [InsnClass.NONE]: 'instruction',
+    [InsnClass.BRANCH]: 'branch',
+    [InsnClass.JUMP]: 'jump',
+    [InsnClass.UNINFERABLE]: 'indirect jump',
+    [InsnClass.TRAP]: 'trap instruction',
+};
+
 function fmtAddr(pc: number): string {
     return `0x${(pc >>> 0).toString(16).padStart(8, '0')}`;
 }
@@ -52,7 +63,9 @@ function eventToRow(ev: TraceEvent, index: number, core: TraceCoreAnalysis): Ins
         const sym = core.image?.symbolAt(ev.pc);
         const loc = core.resolver.resolve(ev.pc);
         const decoded = core.image && typeof core.image.read === 'function' ? decodeAt(core.image, ev.pc) : undefined;
-        const detail = (decoded ? insnText(decoded, ev.pc) : undefined) ?? `cls=${ev.cls} (${ev.length}B)`;
+        const detail = decoded
+            ? insnDisplayText(decoded, ev.pc)
+            : `${ev.length}-byte ${INSN_CLASS_NAMES[ev.cls] ?? 'instruction'} (code not in the ELF)`;
         return {
             index,
             kind: 'instruction',
@@ -84,7 +97,7 @@ function eventToRow(ev: TraceEvent, index: number, core: TraceCoreAnalysis): Ins
             index,
             kind: 'trap',
             pcText: pc !== undefined ? fmtAddr(pc) : '--------',
-            detail: `trap cause=${ev.cause}${ev.interrupt ? ' (irq)' : ''}`,
+            detail: `trap ${trapCauseLabel(ev.cause, ev.interrupt)}`,
             symbol: sym,
             file: loc?.file,
             line: loc?.line,
@@ -114,30 +127,103 @@ function eventToRow(ev: TraceEvent, index: number, core: TraceCoreAnalysis): Ins
     };
 }
 
+interface CoreRows {
+    rows: InstructionRow[];
+    /** Lower-cased search text of each row. */
+    haystacks: string[];
+    /** Row index of the fault the Jump to Fault button targets, -1 when there is none. */
+    faultIndex: number;
+    /** Index of the first fault trap, where a last-N window ends (as `decode --last`), -1 when there is none. */
+    firstFaultIndex: number;
+}
+
+// Rows are built once per analysed core: disassembly and source lookup for every
+// event is too slow to repeat on each page change or filter keystroke.
+const rowCache = new WeakMap<TraceCoreAnalysis, CoreRows>();
+
+function coreRows(core: TraceCoreAnalysis): CoreRows {
+    let cached = rowCache.get(core);
+    if (cached === undefined) {
+        const rows: InstructionRow[] = new Array(core.events.length);
+        const haystacks: string[] = new Array(core.events.length);
+        let faultIndex = -1;
+        let firstFaultIndex = -1;
+        for (let i = 0; i < core.events.length; i++) {
+            const ev = core.events[i];
+            if (firstFaultIndex === -1 && ev.event === 'trap' && isFault(ev)) {
+                firstFaultIndex = i;
+            }
+            const row = eventToRow(ev, i, core);
+            rows[i] = row;
+            haystacks[i] = `${row.pcText} ${row.kind} ${row.detail} ${row.symbol ?? ''} ${row.file ?? ''}`.toLowerCase();
+            const isJumpTarget =
+                core.origin.fault !== undefined ? core.events[i] === core.origin.fault : row.kind === 'trap';
+            if (faultIndex === -1 && isJumpTarget) {
+                faultIndex = i;
+            }
+        }
+        cached = { rows, haystacks, faultIndex, firstFaultIndex };
+        rowCache.set(core, cached);
+    }
+    return cached;
+}
+
+/**
+ * Return the event range `decode --last N` shows: the last `last` instructions up to and including the first
+ * fault trap, or up to the end of the trace when there is none.
+ */
+function lastBeforeFaultWindow(
+    rows: readonly InstructionRow[],
+    firstFaultIndex: number,
+    last: number
+): { start: number; end: number; instructions: number; endsAtFault: boolean } {
+    const end = firstFaultIndex !== -1 ? firstFaultIndex + 1 : rows.length;
+    let instructions = 0;
+    let start = 0;
+    for (let i = end - 1; i >= 0; i--) {
+        if (rows[i].kind !== 'instruction') {
+            continue;
+        }
+        if (instructions === last) {
+            start = i + 1;
+            break;
+        }
+        instructions++;
+    }
+    return { start, end, instructions, endsAtFault: firstFaultIndex !== -1 };
+}
+
 /** Filter and paginate a core's trace events for the webview Instructions tab. */
 export function filterAndPaginateEvents(
     core: TraceCoreAnalysis,
-    options: { page: number; pageSize: number; filter?: string; jumpToFault?: boolean }
+    options: { page: number; pageSize: number; filter?: string; jumpToFault?: boolean; lastBeforeFault?: number }
 ): InstructionPageResult {
     const pageSize = Math.max(1, Math.min(2000, Math.floor(options.pageSize || 500)));
     const query = (options.filter ?? '').trim().toLowerCase();
+    const { rows, haystacks, faultIndex, firstFaultIndex } = coreRows(core);
 
-    const matched: InstructionRow[] = [];
-    let firstFaultMatchIdx = -1;
-    for (let i = 0; i < core.events.length; i++) {
-        const row = eventToRow(core.events[i], i, core);
-        if (query) {
-            const hay = `${row.pcText} ${row.kind} ${row.detail} ${row.symbol ?? ''} ${row.file ?? ''}`.toLowerCase();
-            if (!hay.includes(query)) {
+    const last = options.lastBeforeFault;
+    const window =
+        typeof last === 'number' && Number.isInteger(last) && last > 0
+            ? lastBeforeFaultWindow(rows, firstFaultIndex, last)
+            : undefined;
+    const from = window?.start ?? 0;
+    const to = window?.end ?? rows.length;
+
+    let matched: InstructionRow[] = window ? rows.slice(from, to) : rows;
+    let firstFaultMatchIdx = faultIndex >= from && faultIndex < to ? faultIndex - from : -1;
+    if (query) {
+        matched = [];
+        firstFaultMatchIdx = -1;
+        for (let i = from; i < to; i++) {
+            if (!haystacks[i].includes(query)) {
                 continue;
             }
+            if (i === faultIndex) {
+                firstFaultMatchIdx = matched.length;
+            }
+            matched.push(rows[i]);
         }
-        const isFaultTarget =
-            core.origin.fault !== undefined ? core.events[i] === core.origin.fault : row.kind === 'trap';
-        if (firstFaultMatchIdx === -1 && isFaultTarget) {
-            firstFaultMatchIdx = matched.length;
-        }
-        matched.push(row);
     }
 
     const totalMatched = matched.length;
@@ -149,12 +235,55 @@ export function filterAndPaginateEvents(
 
     const start = page * pageSize;
     return {
+        window,
         page,
         pageSize,
         totalPages,
         totalMatched,
         rows: matched.slice(start, start + pageSize),
     };
+}
+
+export interface FlameNode {
+    name: string;
+    /** Instructions in this frame and every frame it called. */
+    total: number;
+    children: FlameNode[];
+}
+
+// Frames below this share of their root are merged into "(other)", keeping the payload and DOM small
+const FLAME_MIN_SHARE = 0.002;
+
+/** Fold profile stacks (JSON-encoded, outermost frame first) into a call tree for the flame view. */
+export function buildFlameTree(stacks: ReadonlyMap<string, number>): FlameNode {
+    const root: FlameNode = { name: 'all', total: 0, children: [] };
+    for (const [key, count] of stacks) {
+        root.total += count;
+        let node = root;
+        for (const name of JSON.parse(key) as string[]) {
+            let child = node.children.find((c) => c.name === name);
+            if (child === undefined) {
+                child = { name, total: 0, children: [] };
+                node.children.push(child);
+            }
+            child.total += count;
+            node = child;
+        }
+    }
+    const minTotal = root.total * FLAME_MIN_SHARE;
+    const prune = (node: FlameNode): void => {
+        node.children.sort((a, b) => b.total - a.total);
+        const kept = node.children.filter((c) => c.total >= minTotal);
+        const other = node.children.length - kept.length;
+        if (other > 0) {
+            const total = node.children.filter((c) => c.total < minTotal).reduce((acc, c) => acc + c.total, 0);
+            kept.push({ name: `(${other} other)`, total, children: [] });
+        }
+        node.children = kept;
+        kept.forEach(prune);
+    };
+    prune(root);
+    return root;
 }
 
 /** WebviewPanel inspector for ESP32 RISC-V trace captures with clickable source links. */
@@ -219,8 +348,10 @@ export class TraceWebviewPanel {
                 pageSize: typeof msg.pageSize === 'number' ? msg.pageSize : 500,
                 filter: typeof msg.filter === 'string' ? msg.filter : '',
                 jumpToFault: msg.jumpToFault === true,
+                lastBeforeFault: typeof msg.lastBeforeFault === 'number' ? msg.lastBeforeFault : undefined,
             });
-            void this.panel?.webview.postMessage({ type: 'instructionsPage', coreId: core.coreId, ...result });
+            const seq = typeof msg.seq === 'number' ? msg.seq : undefined;
+            void this.panel?.webview.postMessage({ type: 'instructionsPage', coreId: core.coreId, seq, ...result });
         }
     }
 
@@ -261,6 +392,22 @@ export class TraceWebviewPanel {
                 };
             });
 
+        const blocks = [...core.stats.block_hits.entries()]
+            .sort((a, b) => b[1] - a[1])
+            .slice(0, 100)
+            .map(([key, count]) => {
+                const [func, pc] = JSON.parse(key) as [string, number];
+                const loc = core.resolver.resolve(pc);
+                return {
+                    func,
+                    pcText: fmtAddr(pc),
+                    count,
+                    pct: ((100 * count) / total).toFixed(2),
+                    file: loc?.file,
+                    line: loc?.line,
+                };
+            });
+
         const history = [...iterEntries(core.history.items)].map((entry) => {
             const sym = entry.pc !== undefined ? core.image?.symbolAt(entry.pc) ?? fmtAddr(entry.pc) : entry.kind;
             const loc = entry.pc !== undefined ? core.resolver.resolve(entry.pc) : undefined;
@@ -275,6 +422,7 @@ export class TraceWebviewPanel {
         });
 
         const profileTotal = core.profile.instructions || 1;
+        const flame = buildFlameTree(profileStacks(core.profile));
         const profile = [...profileStacks(core.profile).entries()]
             .sort((a, b) => b[1] - a[1])
             .slice(0, 80)
@@ -291,7 +439,7 @@ export class TraceWebviewPanel {
         const originRoot = fault && registers && registers.size > 0 ? win.origin(registers) : undefined;
         const origin = {
             hasFault: fault !== undefined,
-            cause: fault?.cause,
+            causeText: fault ? trapCauseLabel(fault.cause, fault.interrupt) : undefined,
             epcText: fault?.epc !== undefined ? fmtAddr(fault.epc) : 'none',
             tvalText: fault?.tval !== undefined ? fmtAddr(fault.tval) : 'none',
             windowComplete: win.complete,
@@ -326,15 +474,36 @@ export class TraceWebviewPanel {
         return {
             coreId: core.coreId,
             diag: core.diag,
+            epochBoundaries: epochBoundaryCount(core.diag),
+            stream: streamStatus(core.note),
             note: {
                 chip: core.note.chip,
                 elfShaStatus: core.note.elf_sha_status,
                 source: core.note.source,
+                packetFormat: core.note.packet_format,
+                addressMode: core.note.address_mode,
+                memoryMode: core.note.memory_mode,
+                wrapState: core.note.wrap_state,
+                wrapReason: core.note.wrap_reason,
+                captureReason: core.note.capture_reason,
+                chipRevision:
+                    core.note.chip_revision !== undefined
+                        ? `0x${core.note.chip_revision.toString(16).padStart(4, '0')}`
+                        : undefined,
+                capacity: core.note.capacity,
+            },
+            diagnostics: {
+                rootCause: core.diag.root_cause,
+                hint: core.diag.hint,
+                gapReasons: core.diag.top_gap_reasons ?? [],
+                warningReasons: core.diag.warning_reasons ?? [],
             },
             firstPage: filterAndPaginateEvents(core, { page: 0, pageSize: 500 }),
             stats,
+            blocks,
             history,
             profile,
+            flame,
             origin,
         };
     }
@@ -375,11 +544,32 @@ export class TraceWebviewPanel {
   th, td { text-align: left; padding: 4px 8px; border-bottom: 1px solid var(--vscode-panel-border); }
   th { position: sticky; top: 0; background: var(--vscode-editor-background); }
   a.src { color: var(--vscode-textLink-foreground); cursor: pointer; text-decoration: underline; }
+  a.src:focus, .tab:focus, th button:focus, .fbar:focus { outline: 1px solid var(--vscode-focusBorder); outline-offset: 1px; }
+  th button { background: none; color: inherit; font: inherit; font-weight: 600; padding: 0; border: none; cursor: pointer; }
+  th button:hover { background: none; text-decoration: underline; }
+  .sorted-asc::after { content: ' \\25B2'; } .sorted-desc::after { content: ' \\25BC'; }
+  .seg { display: inline-flex; } .seg button { border-radius: 0; background: var(--vscode-button-secondaryBackground); color: var(--vscode-button-secondaryForeground); }
+  .seg button[aria-pressed="true"] { background: var(--vscode-button-background); color: var(--vscode-button-foreground); }
+  .pctbar { display: inline-block; height: 8px; background: var(--vscode-charts-blue, var(--vscode-focusBorder)); vertical-align: middle; margin-left: 6px; opacity: 0.7; }
+  dl.meta { display: grid; grid-template-columns: max-content 1fr; gap: 2px 12px; margin: 0 0 12px 0; }
+  dl.meta dt { opacity: 0.8; } dl.meta dd { margin: 0; font-family: var(--vscode-editor-font-family); }
+  .flame { font-family: var(--vscode-editor-font-family); font-size: 11px; margin-bottom: 12px; }
+  .fnode { display: flex; flex-direction: column; min-width: 0; }
+  .fkids { display: flex; }
+  .fbar { height: 18px; line-height: 18px; margin: 1px; padding: 0 4px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; cursor: pointer; color: #000; border-radius: 2px; }
+  .fbar:hover { filter: brightness(1.15); }
+  .fspacer { flex-shrink: 0; }
+  #flameCrumbs { margin-bottom: 6px; }
+  a.crumb { color: var(--vscode-textLink-foreground); }
+  .sub { font-size: 11px; opacity: 0.8; }
   .row-trap { background: var(--vscode-inputValidation-errorBackground); }
   .row-gap, .row-warning { background: var(--vscode-inputValidation-warningBackground); }
   .cards { display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; }
   .card { border: 1px solid var(--vscode-panel-border); padding: 8px 12px; border-radius: 4px; min-width: 110px; }
   .card .num { font-size: 18px; font-weight: 600; }
+  .card .sub { font-size: 11px; opacity: 0.8; }
+  .status { padding: 6px 10px; border-radius: 4px; margin-bottom: 12px; border: 1px solid var(--vscode-panel-border); }
+  .status.problem { background: var(--vscode-inputValidation-warningBackground); border-color: var(--vscode-inputValidation-warningBorder); }
   .hidden { display: none; }
 </style>
 </head>
@@ -388,39 +578,52 @@ export class TraceWebviewPanel {
     <h2 id="title"></h2>
     <label>Core: <select id="coreSelect"></select></label>
   </div>
-  <div class="tabs">
-    <button class="tab active" data-tab="overview">Overview</button>
-    <button class="tab" data-tab="instructions">Instructions</button>
-    <button class="tab" data-tab="history">History</button>
-    <button class="tab" data-tab="stats">Stats</button>
-    <button class="tab" data-tab="profile">Profile</button>
-    <button class="tab" data-tab="origin">Fault Origin</button>
+  <div class="tabs" role="tablist" aria-label="Trace views">
+    <button class="tab active" role="tab" id="tabbtn-overview" aria-controls="tab-overview" aria-selected="true" data-tab="overview">Overview</button>
+    <button class="tab" role="tab" id="tabbtn-instructions" aria-controls="tab-instructions" aria-selected="false" tabindex="-1" data-tab="instructions">Instructions</button>
+    <button class="tab" role="tab" id="tabbtn-history" aria-controls="tab-history" aria-selected="false" tabindex="-1" data-tab="history">History</button>
+    <button class="tab" role="tab" id="tabbtn-stats" aria-controls="tab-stats" aria-selected="false" tabindex="-1" data-tab="stats">Stats</button>
+    <button class="tab" role="tab" id="tabbtn-profile" aria-controls="tab-profile" aria-selected="false" tabindex="-1" data-tab="profile">Profile</button>
+    <button class="tab" role="tab" id="tabbtn-origin" aria-controls="tab-origin" aria-selected="false" tabindex="-1" data-tab="origin">Fault Origin</button>
   </div>
-  <div id="tab-overview"></div>
-  <div id="tab-instructions" class="hidden">
+  <div id="tab-overview" role="tabpanel" aria-labelledby="tabbtn-overview"></div>
+  <div id="tab-instructions" role="tabpanel" aria-labelledby="tabbtn-instructions" class="hidden">
     <div class="bar">
-      <input id="insnFilter" placeholder="Filter PC, symbol, mnemonic, gap…" />
+      <input id="insnFilter" aria-label="Filter instructions" placeholder="Filter PC, symbol, mnemonic, gap…" />
+      <label>Range: <select id="rangeSelect">
+        <option value="0">Whole trace</option>
+        <option value="50">Last 50 before fault</option>
+        <option value="200">Last 200 before fault</option>
+        <option value="1000">Last 1000 before fault</option>
+      </select></label>
       <button id="jumpFaultBtn">Jump to Fault</button>
       <button id="prevPageBtn">Prev</button>
-      <span id="pageInfo"></span>
+      <span id="pageInfo" aria-live="polite"></span>
       <button id="nextPageBtn">Next</button>
       <button id="exportDecodeBtn">Open Text</button>
     </div>
     <table><thead><tr><th>#</th><th>PC</th><th>Event</th><th>Symbol</th><th>Source</th></tr></thead><tbody id="insnBody"></tbody></table>
   </div>
-  <div id="tab-history" class="hidden">
+  <div id="tab-history" role="tabpanel" aria-labelledby="tabbtn-history" class="hidden">
     <div class="bar"><button id="exportHistTextBtn">Open Text</button><button id="exportHistJsonBtn">Open JSON</button><button id="saveHistJsonBtn">Save JSON…</button></div>
     <table><thead><tr><th>Kind</th><th>Symbol</th><th>PC</th><th>Source</th></tr></thead><tbody id="histBody"></tbody></table>
   </div>
-  <div id="tab-stats" class="hidden">
-    <div class="bar"><button id="exportStatsBtn">Open Text</button></div>
-    <table><thead><tr><th>%</th><th>Count</th><th>Function</th><th>Source</th></tr></thead><tbody id="statsBody"></tbody></table>
+  <div id="tab-stats" role="tabpanel" aria-labelledby="tabbtn-stats" class="hidden">
+    <div class="bar">
+      <span class="seg" role="group" aria-label="Stats granularity"><button id="statsFuncBtn" aria-pressed="true">Functions</button><button id="statsBlockBtn" aria-pressed="false">Basic blocks</button></span>
+      <button id="exportStatsBtn">Open Text</button>
+    </div>
+    <table><thead id="statsHead"></thead><tbody id="statsBody"></tbody></table>
   </div>
-  <div id="tab-profile" class="hidden">
+  <div id="tab-profile" role="tabpanel" aria-labelledby="tabbtn-profile" class="hidden">
     <div class="bar"><button id="exportFoldedBtn">Open Folded</button><button id="saveFoldedBtn">Save Folded…</button><button id="exportSpeedscopeBtn">Open Speedscope JSON</button><button id="saveSpeedscopeBtn">Save Speedscope…</button></div>
-    <table><thead><tr><th>%</th><th>Count</th><th>Stack</th></tr></thead><tbody id="profileBody"></tbody></table>
+    <div id="flameCrumbs"></div>
+    <div id="flame" class="flame" aria-label="Flame graph, click a frame to zoom"></div>
+    <details><summary>Top stacks</summary>
+      <table><thead><tr><th>%</th><th>Count</th><th>Stack</th></tr></thead><tbody id="profileBody"></tbody></table>
+    </details>
   </div>
-  <div id="tab-origin" class="hidden">
+  <div id="tab-origin" role="tabpanel" aria-labelledby="tabbtn-origin" class="hidden">
     <div class="bar"><button id="exportOriginBtn">Open Text</button></div>
     <div id="originBody"></div>
   </div>
@@ -436,7 +639,7 @@ function esc(s) {
 function linkHtml(file, line) {
   if (!file || !line) return '';
   const base = file.split(/[\\\\/]/).pop();
-  return '<a class="src" data-file="' + esc(file) + '" data-line="' + line + '">' + esc(base + ':' + line) + '</a>';
+  return '<a class="src" href="#" title="' + esc(file + ':' + line) + '" data-file="' + esc(file) + '" data-line="' + line + '">' + esc(base + ':' + line) + '</a>';
 }
 function activeCore() {
   return data.cores.find(c => c.coreId === activeCoreId) || data.cores[0];
@@ -444,17 +647,30 @@ function activeCore() {
 document.body.addEventListener('click', (e) => {
   const a = e.target.closest('a.src');
   if (a) {
+    e.preventDefault();
     vscode.postMessage({ type: 'openLocation', file: a.dataset.file, line: Number(a.dataset.line) });
   }
 });
-document.querySelectorAll('.tab').forEach(btn => {
-  btn.addEventListener('click', () => {
-    document.querySelectorAll('.tab').forEach(b => b.classList.remove('active'));
-    btn.classList.add('active');
-    const name = btn.dataset.tab;
-    ['overview','instructions','history','stats','profile','origin'].forEach(t => {
-      document.getElementById('tab-' + t).classList.toggle('hidden', t !== name);
-    });
+const tabs = Array.from(document.querySelectorAll('.tab'));
+function selectTab(btn, focus) {
+  tabs.forEach(b => {
+    const on = b === btn;
+    b.classList.toggle('active', on);
+    b.setAttribute('aria-selected', on ? 'true' : 'false');
+    b.tabIndex = on ? 0 : -1;
+    document.getElementById('tab-' + b.dataset.tab).classList.toggle('hidden', !on);
+  });
+  if (focus) btn.focus();
+}
+tabs.forEach((btn, i) => {
+  btn.addEventListener('click', () => selectTab(btn, false));
+  btn.addEventListener('keydown', (e) => {
+    let next = -1;
+    if (e.key === 'ArrowRight') next = (i + 1) % tabs.length;
+    else if (e.key === 'ArrowLeft') next = (i - 1 + tabs.length) % tabs.length;
+    else if (e.key === 'Home') next = 0;
+    else if (e.key === 'End') next = tabs.length - 1;
+    if (next !== -1) { e.preventDefault(); selectTab(tabs[next], true); }
   });
 });
 
@@ -466,40 +682,173 @@ data.cores.forEach(c => {
   opt.textContent = 'Core ' + c.coreId;
   sel.appendChild(opt);
 });
-sel.addEventListener('change', () => { activeCoreId = Number(sel.value); currentPage = 0; renderAll(); });
+sel.addEventListener('change', () => { activeCoreId = Number(sel.value); currentPage = 0; flamePath = []; renderAll(); reqPage(0, false); });
 
+function card(num, label, sub) {
+  return '<div class="card"><div class="num">' + num + '</div><div>' + esc(label) + '</div>' + (sub ? '<div class="sub">' + esc(sub) + '</div>' : '') + '</div>';
+}
 function renderOverview(c) {
   const d = c.diag;
+  const s = c.stream;
+  const streamHtml = s
+    ? '<div class="status' + (s.problem ? ' problem' : '') + '"><b>Stream capture:</b> ended with <b>' + esc(s.end) + '</b>' +
+      (s.state !== undefined ? ' · core state ' + esc(s.state) + ' · error ' + esc(s.error) : '') +
+      (s.problem ? ' · the end of the trace may be missing' : '') + '</div>'
+    : '';
+  const lostGaps = d.gaps - c.epochBoundaries;
+  const n = c.note;
+  const dg = c.diagnostics;
+  const row = (k, v) => v === undefined || v === null || v === '' ? '' : '<dt>' + esc(k) + '</dt><dd>' + esc(v) + '</dd>';
+  const reasons = (list) => list.map(([k, v]) => esc(k) + ' ×' + v).join(', ');
+  const diagHtml =
+    (dg.rootCause ? '<p><b>Likely cause:</b> ' + esc(dg.rootCause) + '</p>' : '') +
+    (dg.hint ? '<p><b>Hint:</b> ' + esc(dg.hint) + '</p>' : '') +
+    (dg.gapReasons.length ? '<p><b>Gap reasons:</b> ' + reasons(dg.gapReasons) + '</p>' : '') +
+    (dg.warningReasons.length ? '<p><b>Warnings:</b> ' + reasons(dg.warningReasons) + '</p>' : '');
   document.getElementById('tab-overview').innerHTML =
+    streamHtml +
     '<div class="cards">' +
-    '<div class="card"><div class="num">' + d.instructions + '</div><div>Instructions</div></div>' +
-    '<div class="card"><div class="num">' + d.syncs + '</div><div>Syncs</div></div>' +
-    '<div class="card"><div class="num">' + d.traps + '</div><div>Traps</div></div>' +
-    '<div class="card"><div class="num">' + d.gaps + '</div><div>Gaps</div></div>' +
-    '<div class="card"><div class="num">' + d.warnings + '</div><div>Warnings</div></div>' +
+    card(d.instructions, 'Instructions') +
+    card(d.syncs, 'Syncs') +
+    card(d.traps, 'Traps') +
+    card(lostGaps, 'Gaps', s ? 'excl. bank switches' : '') +
+    (s ? card(c.epochBoundaries, 'Bank switches', 'one per streamed bank') : '') +
+    card(d.warnings, 'Warnings') +
     '</div>' +
-    '<p><b>Capture:</b> ' + esc(data.capturePath) + '</p>' +
-    '<p><b>ELF:</b> ' + esc(data.elfPath) + ' (SHA: ' + esc(c.note.elfShaStatus) + ')</p>' +
-    '<p><b>ROM ELF:</b> ' + esc(data.romElfPath) + '</p>';
+    diagHtml +
+    '<dl class="meta">' +
+    row('Capture', data.capturePath) +
+    row('Chip', (n.chip || data.chip) + (n.chipRevision ? '  revision ' + n.chipRevision : '')) +
+    row('Packet format', n.packetFormat + (n.addressMode ? '  address mode ' + n.addressMode : '')) +
+    row('Buffer', n.memoryMode + '  ' + n.capacity + ' bytes  wrap ' + n.wrapState + (n.wrapReason ? ' (' + n.wrapReason + ')' : '')) +
+    row('Capture reason', n.captureReason) +
+    row('ELF', data.elfPath + '  (SHA ' + n.elfShaStatus + ')') +
+    row('ROM ELF', data.romElfPath) +
+    '</dl>';
 }
 function renderInstructions(pageData) {
   currentPage = pageData.page;
-  document.getElementById('pageInfo').textContent = 'Page ' + (pageData.page + 1) + ' / ' + pageData.totalPages + ' (' + pageData.totalMatched + ' rows)';
+  const w = pageData.window;
+  const windowText = w ? ' · ' + w.instructions + ' instructions up to ' + (w.endsAtFault ? 'the fault' : 'the end of the trace') : '';
+  document.getElementById('pageInfo').textContent = 'Page ' + (pageData.page + 1) + ' / ' + pageData.totalPages + ' (' + pageData.totalMatched + ' rows' + windowText + ')';
   document.getElementById('insnBody').innerHTML = pageData.rows.map(r =>
     '<tr class="row-' + esc(r.kind) + '"><td>' + r.index + '</td><td>' + esc(r.pcText) + '</td><td>' + esc(r.detail) + '</td><td>' + esc(r.symbol || '') + '</td><td>' + linkHtml(r.file, r.line) + '</td></tr>'
   ).join('');
 }
 function renderHistory(c) {
   document.getElementById('histBody').innerHTML = c.history.map(h =>
-    '<tr><td>' + esc(h.kind) + '</td><td style="padding-left:' + (8 + Math.min(h.depth, 12) * 14) + 'px">' + esc(h.sym) + '</td><td>' + esc(h.pcText) + '</td><td>' + linkHtml(h.file, h.line) + '</td></tr>'
+    '<tr><td>' + esc(String(h.kind).replace(/_/g, ' ')) + '</td><td style="padding-left:' + (8 + Math.min(h.depth, 12) * 14) + 'px">' + esc(h.sym) + '</td><td>' + esc(h.pcText) + '</td><td>' + linkHtml(h.file, h.line) + '</td></tr>'
   ).join('');
 }
+let statsMode = 'func';
+let statsSort = { key: 'count', dir: -1 };
+const STATS_COLUMNS = {
+  func: [['count', '%'], ['count', 'Count'], ['func', 'Function'], ['file', 'Source']],
+  block: [['count', '%'], ['count', 'Count'], ['func', 'Function'], ['pcText', 'Block PC'], ['file', 'Source']],
+};
+function sourceKey(r) { return r.file ? (r.file.split(/[\\/]/).pop() + ':' + String(r.line).padStart(8, '0')) : '~'; }
 function renderStats(c) {
-  document.getElementById('statsBody').innerHTML = c.stats.map(s =>
-    '<tr><td>' + s.pct + '%</td><td>' + s.count + '</td><td>' + esc(s.func) + '</td><td>' + linkHtml(s.file, s.line) + '</td></tr>'
+  const rows = (statsMode === 'func' ? c.stats : c.blocks).slice();
+  const k = statsSort.key;
+  rows.sort((a, b) => {
+    const va = k === 'file' ? sourceKey(a) : a[k];
+    const vb = k === 'file' ? sourceKey(b) : b[k];
+    return (va < vb ? -1 : va > vb ? 1 : 0) * statsSort.dir;
+  });
+  const cols = STATS_COLUMNS[statsMode];
+  document.getElementById('statsHead').innerHTML = '<tr>' + cols.map(([key, label]) => {
+    const active = key === k && (label !== '%');
+    const cls = active ? (statsSort.dir < 0 ? 'sorted-desc' : 'sorted-asc') : '';
+    const aria = active ? (statsSort.dir < 0 ? 'descending' : 'ascending') : 'none';
+    return '<th aria-sort="' + aria + '"><button class="' + cls + '" data-sort="' + key + '">' + esc(label) + '</button></th>';
+  }).join('') + '</tr>';
+  const maxPct = rows.reduce((m, r) => Math.max(m, Number(r.pct)), 0) || 1;
+  document.getElementById('statsBody').innerHTML = rows.map(s =>
+    '<tr><td>' + s.pct + '%<span class="pctbar" style="width:' + Math.round(60 * Number(s.pct) / maxPct) + 'px"></span></td><td>' + s.count + '</td><td>' + esc(s.func) + '</td>' +
+    (statsMode === 'block' ? '<td>' + esc(s.pcText) + '</td>' : '') +
+    '<td>' + linkHtml(s.file, s.line) + '</td></tr>'
   ).join('');
 }
+document.getElementById('statsHead').addEventListener('click', (e) => {
+  const b = e.target.closest('button[data-sort]');
+  if (!b) return;
+  const key = b.dataset.sort;
+  statsSort = statsSort.key === key ? { key, dir: -statsSort.dir } : { key, dir: key === 'count' ? -1 : 1 };
+  renderStats(activeCore());
+});
+function setStatsMode(mode) {
+  statsMode = mode;
+  document.getElementById('statsFuncBtn').setAttribute('aria-pressed', mode === 'func' ? 'true' : 'false');
+  document.getElementById('statsBlockBtn').setAttribute('aria-pressed', mode === 'block' ? 'true' : 'false');
+  renderStats(activeCore());
+}
+document.getElementById('statsFuncBtn').addEventListener('click', () => setStatsMode('func'));
+document.getElementById('statsBlockBtn').addEventListener('click', () => setStatsMode('block'));
+
+// Flame graph: each frame's width is its share of the zoomed frame, children start under their caller
+let flamePath = [];
+function flameColor(name) {
+  let h = 0;
+  for (let i = 0; i < name.length; i++) h = (h * 31 + name.charCodeAt(i)) >>> 0;
+  return 'hsl(' + (10 + (h % 45)) + ', 75%, ' + (60 + (h % 15)) + '%)';
+}
+// Frames below FLAME_MIN_VIEW of the zoomed view are left out, their names only shown above FLAME_LABEL_VIEW
+const FLAME_MIN_VIEW = 0.004;
+const FLAME_LABEL_VIEW = 0.025;
+function flameNodeHtml(node, parentTotal, viewTotal, pathIdx) {
+  const pct = 100 * node.total / parentTotal;
+  const kids = node.children
+    .map((ch, i) => [ch, i])
+    .filter(([ch]) => ch.total / viewTotal >= FLAME_MIN_VIEW)
+    .map(([ch, i]) => flameNodeHtml(ch, node.total, viewTotal, pathIdx.concat(i)))
+    .join('');
+  const share = (100 * node.total / flameRootTotal).toFixed(2);
+  const label = node.total / viewTotal >= FLAME_LABEL_VIEW ? esc(node.name) : '';
+  return '<div class="fnode" style="width:' + pct + '%">' +
+    '<div class="fbar" tabindex="0" role="button" data-path="' + pathIdx.join('.') + '" style="background:' + flameColor(node.name) + '" title="' + esc(node.name + ' — ' + node.total + ' instructions, ' + share + '% of all') + '" aria-label="' + esc(node.name + ', ' + share + ' percent') + '">' + label + '</div>' +
+    (kids ? '<div class="fkids">' + kids + '</div>' : '') + '</div>';
+}
+let flameRootTotal = 1;
+function flameAt(root, pathIdx) {
+  let node = root;
+  for (const i of pathIdx) node = node.children[i];
+  return node;
+}
+function renderFlame(c) {
+  const root = c.flame;
+  const el = document.getElementById('flame');
+  if (!root || root.total === 0) { el.innerHTML = '<p>No profile samples.</p>'; document.getElementById('flameCrumbs').innerHTML = ''; return; }
+  flameRootTotal = root.total;
+  const node = flameAt(root, flamePath);
+  el.innerHTML = flameNodeHtml(node, node.total, node.total, flamePath);
+  const crumbs = [];
+  let walk = root;
+  crumbs.push('<a class="crumb" href="#" data-depth="0">all</a>');
+  flamePath.forEach((i, d) => { walk = walk.children[i]; crumbs.push('<a class="crumb" href="#" data-depth="' + (d + 1) + '">' + esc(walk.name) + '</a>'); });
+  document.getElementById('flameCrumbs').innerHTML = 'Zoom: ' + crumbs.join(' › ') + (flamePath.length ? '' : ' <span class="sub">(click a frame to zoom in)</span>');
+}
+function zoomFlame(target) {
+  const p = target.dataset.path;
+  flamePath = p === '' ? [] : p.split('.').map(Number);
+  renderFlame(activeCore());
+}
+document.getElementById('flame').addEventListener('click', (e) => {
+  const bar = e.target.closest('.fbar');
+  if (bar) zoomFlame(bar);
+});
+document.getElementById('flame').addEventListener('keydown', (e) => {
+  const bar = e.target.closest('.fbar');
+  if (bar && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); zoomFlame(bar); }
+});
+document.getElementById('flameCrumbs').addEventListener('click', (e) => {
+  const a = e.target.closest('a.crumb');
+  if (!a) return;
+  e.preventDefault();
+  flamePath = flamePath.slice(0, Number(a.dataset.depth));
+  renderFlame(activeCore());
+});
 function renderProfile(c) {
+  renderFlame(c);
   document.getElementById('profileBody').innerHTML = c.profile.map(p =>
     '<tr><td>' + p.pct + '%</td><td>' + p.count + '</td><td>' + esc(p.stack) + '</td></tr>'
   ).join('');
@@ -525,7 +874,7 @@ function renderOrigin(c) {
   const regTitle = o.registerNote ? 'Register Provenance (' + esc(o.registerNote) + ')' : 'Register Provenance';
   const regHtml = o.registerRoot ? '<h3>' + regTitle + '</h3><ul>' + renderStepHtml(o.registerRoot) + '</ul>' : '';
   document.getElementById('originBody').innerHTML =
-    '<p><b>Fault:</b> cause=' + o.cause + ' epc=' + esc(o.epcText) + ' ' + esc(o.faultSym || '') + ' ' + linkHtml(o.faultFile, o.faultLine) + ' tval=' + esc(o.tvalText) + ' complete=' + o.windowComplete + '</p>' +
+    '<p><b>Fault:</b> ' + esc(o.causeText) + ' epc=' + esc(o.epcText) + ' ' + esc(o.faultSym || '') + ' ' + linkHtml(o.faultFile, o.faultLine) + ' tval=' + esc(o.tvalText) + ' complete=' + o.windowComplete + '</p>' +
     '<h3>Unreturned Calls (' + o.calls.length + ')</h3><ul>' + (calls || '<li>(none)</li>') + '</ul>' +
     '<h3>Recent Branches (' + o.branches.length + ')</h3><ul>' + (branches || '<li>(none)</li>') + '</ul>' +
     regHtml;
@@ -540,13 +889,22 @@ function renderAll() {
   renderProfile(c);
   renderOrigin(c);
 }
+let requestSeq = 0;
+let filterTimer;
 function reqPage(page, jumpToFault) {
-  vscode.postMessage({ type: 'requestInstructions', coreId: activeCoreId, page, pageSize: 500, filter: document.getElementById('insnFilter').value, jumpToFault });
+  clearTimeout(filterTimer);
+  requestSeq++;
+  const last = Number(document.getElementById('rangeSelect').value) || undefined;
+  vscode.postMessage({ type: 'requestInstructions', seq: requestSeq, coreId: activeCoreId, page, pageSize: 500, filter: document.getElementById('insnFilter').value, jumpToFault, lastBeforeFault: last });
 }
 document.getElementById('prevPageBtn').addEventListener('click', () => reqPage(Math.max(0, currentPage - 1), false));
 document.getElementById('nextPageBtn').addEventListener('click', () => reqPage(currentPage + 1, false));
 document.getElementById('jumpFaultBtn').addEventListener('click', () => reqPage(0, true));
-document.getElementById('insnFilter').addEventListener('input', () => reqPage(0, false));
+document.getElementById('rangeSelect').addEventListener('change', () => reqPage(0, false));
+document.getElementById('insnFilter').addEventListener('input', () => {
+  clearTimeout(filterTimer);
+  filterTimer = setTimeout(() => reqPage(0, false), 200);
+});
 document.getElementById('exportDecodeBtn').addEventListener('click', () => vscode.postMessage({ type: 'export', kind: 'decode', coreId: activeCoreId }));
 document.getElementById('exportHistTextBtn').addEventListener('click', () => vscode.postMessage({ type: 'export', kind: 'historyText', coreId: activeCoreId }));
 document.getElementById('exportHistJsonBtn').addEventListener('click', () => vscode.postMessage({ type: 'export', kind: 'historyJson', coreId: activeCoreId }));
@@ -560,7 +918,8 @@ document.getElementById('exportOriginBtn').addEventListener('click', () => vscod
 
 window.addEventListener('message', (event) => {
   const msg = event.data;
-  if (msg && msg.type === 'instructionsPage' && msg.coreId === activeCoreId) {
+  // Drop answers to older requests, so a slow page cannot overwrite a newer one
+  if (msg && msg.type === 'instructionsPage' && msg.coreId === activeCoreId && (msg.seq === undefined || msg.seq === requestSeq)) {
     renderInstructions(msg);
   }
 });
