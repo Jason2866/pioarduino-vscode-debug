@@ -6,3 +6,4 @@ out/
 .vscode-test/
 coverage/
 *.md
+hw-test/
