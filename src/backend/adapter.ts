@@ -179,6 +179,15 @@ export class GDBDebugSession extends DebugSession {
                                 102,
                                 `Failed to load symbols from executable file: ${err.toString()}`
                             );
+                        } else {
+                            // Without a toolchain the symbol table is optional: debug
+                            // without it instead of leaving the launch unanswered.
+                            this.handleMsg(
+                                'stderr',
+                                `No toolchainBinDir given, continuing without the symbol table: ${err.toString()}\n`
+                            );
+                            this.started = true;
+                            this.sendResponse(response);
                         }
                     }
                 },
@@ -541,12 +550,14 @@ export class GDBDebugSession extends DebugSession {
     }
 
     /** Handles DAP disconnect. */
-    protected disconnectRequest(response: any, args: any): void {
+    protected async disconnectRequest(response: any, args: any): Promise<void> {
+        // Answer only once GDB and its OpenOCD are gone (or were killed), so the
+        // client does not tear the adapter down while they still run.
         if (this.miDebugger) {
-            if (this.attached) {
-                this.miDebugger.detach();
-            } else {
-                this.miDebugger.stop(true);
+            try {
+                await (this.attached ? this.miDebugger.detach() : this.miDebugger.stop(true));
+            } catch (err) {
+                this.handleMsg('stderr', `Stopping the debugger failed: ${err}\n`);
             }
         }
         this.sendResponse(response);
@@ -555,7 +566,7 @@ export class GDBDebugSession extends DebugSession {
     /** Handles DAP terminate. */
     protected terminateRequest(response: any, args: any): void {
         if (this.miDebugger) {
-            this.miDebugger.stop();
+            void this.miDebugger.stop();
         }
         this.sendResponse(response);
     }
@@ -563,11 +574,24 @@ export class GDBDebugSession extends DebugSession {
     /** Handles DAP restart. */
     protected restartRequest(response: any, args: any): void {
         const doRestart = () => {
+            // pio_restart_target resets and halts the target, and normally
+            // continues to the init break. GDB then reports the run and the
+            // real stop itself; only a restart that leaves the target halted
+            // needs a stop reported here.
+            let resumed = false;
+            const onRunning = () => {
+                resumed = true;
+            };
+            this.miDebugger.on('running', onRunning);
             this.miDebugger
                 .restart(['interpreter-exec console "pio_restart_target"'])
                 .then(
                     (result) => {
+                        this.miDebugger.off('running', onRunning);
                         this.sendResponse(response);
+                        if (resumed) {
+                            return;
+                        }
                         setTimeout(() => {
                             this.stopped = true;
                             this.stoppedReason = 'restart';
@@ -576,6 +600,7 @@ export class GDBDebugSession extends DebugSession {
                         }, 50);
                     },
                     (err) => {
+                        this.miDebugger.off('running', onRunning);
                         this.sendErrorResponse(response, 6, `Could not restart: ${err}`);
                     }
                 );

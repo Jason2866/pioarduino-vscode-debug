@@ -7,6 +7,32 @@ export function escape(str: string): string {
     return str.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
 }
 
+/**
+ * Kill a child and everything it started. Never throws: a forced stop must not
+ * take the debug adapter down with it.
+ */
+export function killProcessTree(proc: childProcess.ChildProcess): void {
+    const pid = proc.pid;
+    if (pid === undefined) {
+        return;
+    }
+    try {
+        if (process.platform === 'win32') {
+            // shell: true wraps platformio in cmd.exe; /T ends the whole tree
+            childProcess.spawn('taskkill', ['/pid', String(pid), '/T', '/F'], { stdio: 'ignore' }).on('error', () => undefined);
+            return;
+        }
+        // The child leads its own process group (spawned detached)
+        process.kill(-pid, 'SIGKILL');
+    } catch {
+        try {
+            proc.kill('SIGKILL');
+        } catch {
+            // Already gone
+        }
+    }
+}
+
 const MI_OUTPUT_REGEX = /^(?:\d*|undefined)[\*\+\=]|[\~\@\&\^]/;
 const GDB_PROMPT_REGEX = /(?:\d*|undefined)\(gdb\)/;
 const BREAK_COUNT_REGEX = /\d+/;
@@ -52,6 +78,9 @@ export class MI2 extends EventEmitter {
                 cwd,
                 env,
                 shell: process.platform === 'win32',
+                // Own process group on POSIX, so a forced stop can end
+                // platformio together with its GDB and OpenOCD children.
+                detached: process.platform !== 'win32',
             });
 
             this.process.stdout.on('data', this.stdout.bind(this));
@@ -236,30 +265,44 @@ export class MI2 extends EventEmitter {
         });
     }
 
-    /** Sends -gdb-exit; optional force-kill after 1s. */
-    stop(forceKill: boolean = false): void {
-        if (forceKill) {
-            const proc = this.process;
-            const killTimeout = setTimeout(() => {
-                process.kill(-proc.pid);
-            }, 1000);
-            this.process.on('exit', (code: any) => {
-                clearTimeout(killTimeout);
-            });
-        }
+    /**
+     * Sends -gdb-exit. With `forceKill`, kills the process tree when it has
+     * not exited after `MI2.EXIT_TIMEOUT_MS`. Resolves once the process is gone
+     * or the kill was sent.
+     */
+    stop(forceKill: boolean = false): Promise<void> {
+        const exited = forceKill ? this.exitOrKill(MI2.EXIT_TIMEOUT_MS) : Promise.resolve();
         this.sendRaw('-gdb-exit');
+        return exited;
     }
 
-    /** Sends -target-detach with fallback kill. */
-    detach(): void {
-        const proc = this.process;
-        const killTimeout = setTimeout(() => {
-            process.kill(-proc.pid);
-        }, 1000);
-        this.process.on('exit', (code: any) => {
-            clearTimeout(killTimeout);
-        });
+    /** Sends -target-detach, killing the process tree if it does not exit in time. */
+    detach(): Promise<void> {
+        const exited = this.exitOrKill(MI2.EXIT_TIMEOUT_MS);
         this.sendRaw('-target-detach');
+        return exited;
+    }
+
+    // platformio resets the target through OpenOCD before GDB exits, which can
+    // take well over a second.
+    static readonly EXIT_TIMEOUT_MS = 3000;
+
+    /** Resolve when the process exits, or kill its tree after `timeoutMs` and resolve. */
+    private exitOrKill(timeoutMs: number): Promise<void> {
+        const proc = this.process;
+        if (!proc || proc.exitCode !== null || proc.signalCode !== null) {
+            return Promise.resolve();
+        }
+        return new Promise((resolve) => {
+            const timer = setTimeout(() => {
+                killProcessTree(proc);
+                resolve();
+            }, timeoutMs);
+            proc.once('exit', () => {
+                clearTimeout(timer);
+                resolve();
+            });
+        });
     }
 
     /** Interrupts a thread. */
