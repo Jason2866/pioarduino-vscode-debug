@@ -177,6 +177,59 @@ describe('launch', () => {
     });
 });
 
+describe('launch when GDB exits during startup', () => {
+    const fs = require('fs');
+    const os = require('os');
+    const path = require('path');
+    const posixOnly = process.platform === 'win32' ? test.skip : test;
+
+    posixOnly('answers launch with an error instead of hanging when .pioinit fails', async () => {
+        // Stand-in for `platformio debug`: GDB stops at an error in .pioinit and exits
+        // without answering `source .pioinit`, as PlatformIO's GDB does.
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fake-pio-'));
+        const script = path.join(dir, 'platformio');
+        fs.writeFileSync(
+            script,
+            [
+                '#!/bin/sh',
+                'echo "Error: [esp32s31.hp.cpu0] Failed to read memory (addr=0x60)" >&2',
+                'echo ".pioinit:29: Error in sourced command file:" >&2',
+                'echo "No symbol table is loaded." >&2',
+                'sleep 0.2',
+                'exit 1',
+            ].join('\n') + '\n'
+        );
+        fs.chmodSync(script, 0o755);
+        const savedPath = process.env.PLATFORMIO_PATH;
+        process.env.PLATFORMIO_PATH = dir;
+        try {
+            const session = new GDBDebugSession() as any;
+            session.sendResponse = jest.fn();
+            session.sendErrorResponse = jest.fn();
+            session.sendEvent = jest.fn();
+            session.launchRequest({ command: 'launch' }, { cwd: dir, executable: 'app.elf' });
+            const deadline = Date.now() + 5000;
+            while (!session.sendErrorResponse.mock.calls.length && !session.sendResponse.mock.calls.length && Date.now() < deadline) {
+                await settle();
+            }
+            expect(session.sendResponse).not.toHaveBeenCalled();
+            expect(session.sendErrorResponse).toHaveBeenCalledWith(
+                expect.anything(),
+                103,
+                expect.stringMatching(/GDB exited during startup \(exit code 1\): \.pioinit:29: Error in sourced command file: \| No symbol table is loaded\./)
+            );
+            expect(eventNames(session)).toContain('terminated');
+        } finally {
+            if (savedPath === undefined) {
+                delete process.env.PLATFORMIO_PATH;
+            } else {
+                process.env.PLATFORMIO_PATH = savedPath;
+            }
+            fs.rmSync(dir, { recursive: true, force: true });
+        }
+    });
+});
+
 describe('MI2 process shutdown', () => {
     const exitOf = (proc: childProcess.ChildProcess) =>
         new Promise<void>((resolve) => {
