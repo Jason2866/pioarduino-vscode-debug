@@ -165,6 +165,24 @@ parityDescribe('trace commands parity with upstream esp-riscv-trace', () => {
 describe('trace commands without addr2line', () => {
     jest.setTimeout(120_000);
 
+    test('history JSON writes null file and line for an unresolved location, like upstream', async () => {
+        const result = await historyCapture(rel('esp32c6_panic_stop.esptrace'), {
+            elfPath: rel('esp32c6.elf'),
+            asJson: true,
+            quiet: true,
+            warn: () => undefined,
+        });
+        const text = result.lines.join('\n');
+        const data = JSON.parse(text);
+        const items = data.cores[0].history.items.filter((i: any) => i.site);
+        expect(items.length).toBeGreaterThan(0);
+        for (const item of items) {
+            expect(item.site).toHaveProperty('file');
+            expect(item.site).toHaveProperty('line');
+        }
+        expect(text).toContain('"file": null');
+    });
+
     test('profile speedscope on esp32c6 panic', async () => {
         const result = await profileCapture(rel('esp32c6_panic_stop.esptrace'), {
             elfPath: rel('esp32c6.elf'),

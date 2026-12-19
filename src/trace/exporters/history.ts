@@ -67,7 +67,8 @@ export function historyToDict(
             return null;
         }
         const loc = locate(pc, image, resolver);
-        return { function: loc.function, file: loc.file, line: loc.line };
+        // null, not undefined: JSON.stringify drops undefined keys, upstream writes null
+        return { function: loc.function ?? null, file: loc.file ?? null, line: loc.line ?? null };
     };
 
     const entry = (e: HistoryEntry): Record<string, unknown> => ({
