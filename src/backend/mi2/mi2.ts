@@ -307,26 +307,30 @@ export class MI2 extends EventEmitter {
 
     /** Interrupts a thread. */
     interrupt(threadId: number): Promise<boolean> {
-        return new Promise((resolve, reject) => {
-            this.sendCommand(`exec-interrupt --thread ${threadId}`).then(
-                (result) => {
-                    resolve(result.resultRecords.resultClass === 'done');
-                },
-                reject
-            );
+        return this.withThreadOrAll('exec-interrupt', threadId).then(
+            (result) => result.resultRecords.resultClass === 'done'
+        );
+    }
+
+    /**
+     * Runs a command for one thread. Pause and continue act on every thread in
+     * all-stop mode, so when GDB no longer knows the thread (a FreeRTOS task
+     * that ended, such as `main` after app_main returns) it runs for all.
+     */
+    private withThreadOrAll(command: string, threadId: number): Promise<any> {
+        return this.sendCommand(`${command} --thread ${threadId}`).catch((err) => {
+            if (/invalid thread id/i.test(String(err?.message ?? err))) {
+                return this.sendCommand(command);
+            }
+            throw err;
         });
     }
 
     /** Continues a thread. */
     continue(threadId: number): Promise<boolean> {
-        return new Promise((resolve, reject) => {
-            this.sendCommand(`exec-continue --thread ${threadId}`).then(
-                (result) => {
-                    resolve(result.resultRecords.resultClass === 'running');
-                },
-                reject
-            );
-        });
+        return this.withThreadOrAll('exec-continue', threadId).then(
+            (result) => result.resultRecords.resultClass === 'running'
+        );
     }
 
     /** Steps to next line/instruction. */

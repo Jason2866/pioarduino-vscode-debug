@@ -4,6 +4,23 @@ All notable changes to this project will be documented in this file.
 
 ---
 
+## [Unreleased]
+
+### Fixed
+
+- **Trace capture with a running target:** start, stop and dump work while the target runs. GDB only sends OpenOCD commands while the target is halted, so the adapter halts it for the command and resumes it afterwards, without showing a stop.
+- **Stopping a stream capture:** a stream stop no longer fails when the target halted inside the firmware's bank switch interrupt. The adapter runs the target briefly and tries again.
+- **Trace command errors** show GDB's own message when OpenOCD printed none, such as "Cannot execute this command while the target is running."
+- **Function breakpoints** can be removed again. Removing the last one left the request unanswered and the breakpoint active.
+- **Pause and continue** no longer fail with "Invalid thread id" after the FreeRTOS task they name has ended, such as `main` after `app_main` returns.
+- **Session start:** the halt while PlatformIO initializes is no longer reported as an exception, and the start stop names a thread that exists, so the call stack shows at once.
+
+### Documentation
+
+- Live capture needs firmware with the `esp_riscv_trace` component from ESP-IDF `master`; ESP-IDF 6.2.0 is refused by OpenOCD 20261216.
+
+---
+
 ## [1.3.1] - 2026-12-19
 
 ### Fixed

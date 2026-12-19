@@ -45,6 +45,8 @@ From a capture, the extension reconstructs the executed RISC-V instruction strea
 
   With an older OpenOCD you can still decode existing `.esptrace` files and trace-enabled core-dump ELFs.
 
+- **Firmware for live capture must come from ESP-IDF `master`** (2026-12-14 or later). OpenOCD 20261216 expects version 2 of the firmware's trace control block (descriptor ABI 2), which arrived with stream capture. ESP-IDF `release/v6.2` and the 6.2.0 release still publish ABI 1, and OpenOCD refuses them with *"RISC-V trace descriptor ... has ABI 1, OpenOCD supports ABI 2. The application needs a newer ESP-IDF."* Until an ESP-IDF release has ABI 2, copy `components/esp_riscv_trace` from ESP-IDF `master` into your project's `components/` folder, where it overrides the framework's copy, and do a clean build. A core dump or `.esptrace` file from ABI 1 firmware still decodes.
+
 ---
 
 ## 3. Quick Start
@@ -89,7 +91,7 @@ When an active `platformio-debug` session is running:
 
 1. Run **Trace: Probe OpenOCD Trace Support** to verify whether your `openocd` binary supports `esp riscv_trace`.
 2. Run **Trace: Start Capture** and choose a destination `.esptrace` file (defaults to `.pio/debug-trace/`). The extension sends `esp riscv_trace start <mode> <file> [-duration <ms>] [-cores <mask>] [-poll <ms>]` built from the settings below.
-3. Run or reproduce the issue on your target, then run **Trace: Stop Capture**. Stopping writes the `.esptrace` file, and the notification offers **Open in Inspector**. While a capture runs, the sidebar shows it as recording and offers only **Stop Capture**. OpenOCD also ends a capture by itself and writes the file when `captureTimeoutMs` elapses, the target panics or the target resets. **Stop Capture** then reports that the capture had already ended, clears the recording state and still offers the file.
+3. Run or reproduce the issue on your target, then run **Trace: Stop Capture**. The target may be running or halted: the extension halts it for the OpenOCD command and resumes it afterwards. Stopping a stream from a halted target can need a short run first, because the firmware waits in its bank switch interrupt for OpenOCD; the extension resumes and halts again by itself, then shows where the target halted. Stopping writes the `.esptrace` file, and the notification offers **Open in Inspector**. While a capture runs, the sidebar shows it as recording and offers only **Stop Capture**. OpenOCD also ends a capture by itself and writes the file when `captureTimeoutMs` elapses, the target panics or the target resets. **Stop Capture** then reports that the capture had already ended, clears the recording state and still offers the file.
 4. **Trace: Dump Capture** is for traces OpenOCD did not start: a capture the application stopped itself, or the buffer after a panic. OpenOCD refuses a dump while its own capture runs.
 5. If `platformio-debug.trace.autoDecodeOnStop` is enabled, the extension automatically decodes the last saved capture file on dump, halt, or session termination. Terminating a debug session does **not** write the file, so stop the capture before ending the session.
 

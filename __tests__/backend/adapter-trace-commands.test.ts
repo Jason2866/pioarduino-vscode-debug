@@ -92,23 +92,22 @@ function createSession(): any {
     session.miDebugger = new (MI2 as any)();
     session.sendResponse = jest.fn();
     session.sendErrorResponse = jest.fn();
+    // Monitor commands run while the target is halted
+    session.stopped = true;
     return session;
 }
+
+const flush = () => new Promise((resolve) => setImmediate(resolve));
 
 function makeResponse(): any {
     return { seq: 1, type: 'response', request_seq: 1, success: false, command: 'custom' };
 }
 
 function resolveWith(output: string) {
-    return {
-        then: (cb: any) => {
-            cb({
-                resultRecords: { resultClass: 'done', results: [] },
-                consoleOutput: output,
-            });
-            return { catch: jest.fn() };
-        },
-    };
+    return Promise.resolve({
+        resultRecords: { resultClass: 'done', results: [] },
+        consoleOutput: output,
+    });
 }
 
 describe('adapter.ts — trace-* custom requests', () => {
@@ -119,11 +118,12 @@ describe('adapter.ts — trace-* custom requests', () => {
         jest.clearAllMocks();
     });
 
-    test('trace-probe asks OpenOCD for help on `esp riscv_trace`', () => {
+    test('trace-probe asks OpenOCD for help on `esp riscv_trace`', async () => {
         session.miDebugger.sendCommand.mockReturnValue(resolveWith(''));
         const response = makeResponse();
 
         session.customRequest('trace-probe', response, {});
+        await flush();
 
         expect(session.miDebugger.sendCommand).toHaveBeenCalledWith(
             'interpreter-exec console "monitor help esp riscv_trace"',
@@ -134,11 +134,12 @@ describe('adapter.ts — trace-* custom requests', () => {
         expect(response.body ?? session.sendResponse.mock.calls[0][0].body).toBeDefined();
     });
 
-    test('trace-status sends `esp riscv_trace info` monitor command', () => {
+    test('trace-status sends `esp riscv_trace info` monitor command', async () => {
         session.miDebugger.sendCommand.mockReturnValue(resolveWith('stopped'));
         const response = makeResponse();
 
         session.customRequest('trace-status', response, {});
+        await flush();
 
         expect(session.miDebugger.sendCommand).toHaveBeenCalledWith(
             'interpreter-exec console "monitor esp riscv_trace info"',
@@ -148,7 +149,7 @@ describe('adapter.ts — trace-* custom requests', () => {
         expect(session.sendResponse).toHaveBeenCalled();
     });
 
-    test('trace-start builds start loop command with quoted file and -duration', () => {
+    test('trace-start builds start loop command with quoted file and -duration', async () => {
         session.miDebugger.sendCommand.mockReturnValue(resolveWith(''));
         const response = makeResponse();
 
@@ -156,6 +157,7 @@ describe('adapter.ts — trace-* custom requests', () => {
             file: '/tmp/my trace.cap',
             timeoutMs: 250,
         });
+        await flush();
 
         expect(session.miDebugger.sendCommand).toHaveBeenCalledWith(
             'interpreter-exec console "monitor esp riscv_trace start loop \\"/tmp/my trace.cap\\" -duration 250"',
@@ -164,11 +166,12 @@ describe('adapter.ts — trace-* custom requests', () => {
         );
     });
 
-    test('trace-stop sends stop command', () => {
+    test('trace-stop sends stop command', async () => {
         session.miDebugger.sendCommand.mockReturnValue(resolveWith(''));
         const response = makeResponse();
 
         session.customRequest('trace-stop', response, {});
+        await flush();
 
         expect(session.miDebugger.sendCommand).toHaveBeenCalledWith(
             'interpreter-exec console "monitor esp riscv_trace stop"',
@@ -177,11 +180,12 @@ describe('adapter.ts — trace-* custom requests', () => {
         );
     });
 
-    test('trace-dump builds dump command with quoted file', () => {
+    test('trace-dump builds dump command with quoted file', async () => {
         session.miDebugger.sendCommand.mockReturnValue(resolveWith(''));
         const response = makeResponse();
 
         session.customRequest('trace-dump', response, { file: '/tmp/dump.esptrace' });
+        await flush();
 
         expect(session.miDebugger.sendCommand).toHaveBeenCalledWith(
             'interpreter-exec console "monitor esp riscv_trace dump \\"/tmp/dump.esptrace\\""',
@@ -190,12 +194,13 @@ describe('adapter.ts — trace-* custom requests', () => {
         );
     });
 
-    test('trace-start escapes Tcl metacharacters in the file path', () => {
+    test('trace-start escapes Tcl metacharacters in the file path', async () => {
         session.miDebugger.sendCommand.mockReturnValue(resolveWith(''));
         const response = makeResponse();
 
         // Jim Tcl double-quote rules: \ " $ [ ] all need a backslash escape.
         session.customRequest('trace-dump', response, { file: 'C:\\tmp\\cap[1]$.esptrace' });
+        await flush();
 
         expect(session.miDebugger.sendCommand).toHaveBeenCalledWith(
             'interpreter-exec console "monitor esp riscv_trace dump \\"C:\\\\\\\\tmp\\\\\\\\cap\\\\[1\\\\]\\\\$.esptrace\\""',
@@ -204,42 +209,46 @@ describe('adapter.ts — trace-* custom requests', () => {
         );
     });
 
-    test('trace-start without file returns an error response', () => {
+    test('trace-start without file returns an error response', async () => {
         const response = makeResponse();
 
         session.customRequest('trace-start', response, {});
+        await flush();
 
         expect(session.miDebugger.sendCommand).not.toHaveBeenCalled();
         expect(session.sendErrorResponse).toHaveBeenCalled();
     });
 
-    test('response body carries the captured OpenOCD output', () => {
+    test('response body carries the captured OpenOCD output', async () => {
         session.miDebugger.sendCommand.mockReturnValue(resolveWith('Trace started\n'));
         const response = makeResponse();
 
         session.customRequest('trace-stop', response, {});
+        await flush();
 
         const sent = session.sendResponse.mock.calls[0][0];
         expect(sent.body.output).toBe('Trace started\n');
         expect(sent.body.resultClass).toBe('done');
     });
 
-    test('fails cleanly when there is no debug session', () => {
+    test('fails cleanly when there is no debug session', async () => {
         const debuggerSend = session.miDebugger.sendCommand;
         session.miDebugger = undefined;
         const response = makeResponse();
 
         session.customRequest('trace-stop', response, {});
+        await flush();
 
         expect(session.sendErrorResponse).toHaveBeenCalled();
         expect(debuggerSend).not.toHaveBeenCalled();
     });
 
-    test('trace-start ignores negative timeoutMs', () => {
+    test('trace-start ignores negative timeoutMs', async () => {
         session.miDebugger.sendCommand.mockReturnValue(resolveWith(''));
         const response = makeResponse();
 
         session.customRequest('trace-start', response, { file: '/tmp/cap.esptrace', timeoutMs: -50 });
+        await flush();
 
         expect(session.miDebugger.sendCommand).toHaveBeenCalledWith(
             'interpreter-exec console "monitor esp riscv_trace start loop \\"/tmp/cap.esptrace\\""',
@@ -248,7 +257,7 @@ describe('adapter.ts — trace-* custom requests', () => {
         );
     });
 
-    test('trace-start builds stream command with -cores and -poll', () => {
+    test('trace-start builds stream command with -cores and -poll', async () => {
         session.miDebugger.sendCommand.mockReturnValue(resolveWith(''));
         const response = makeResponse();
 
@@ -259,6 +268,7 @@ describe('adapter.ts — trace-* custom requests', () => {
             coreMask: 2,
             pollMs: 5,
         });
+        await flush();
 
         expect(session.miDebugger.sendCommand).toHaveBeenCalledWith(
             'interpreter-exec console "monitor esp riscv_trace start stream \\"/tmp/s.esptrace\\" -duration 1000 -cores 0x2 -poll 5"',
@@ -267,11 +277,12 @@ describe('adapter.ts — trace-* custom requests', () => {
         );
     });
 
-    test('trace-start omits -poll in loop mode and falls back to loop for unknown modes', () => {
+    test('trace-start omits -poll in loop mode and falls back to loop for unknown modes', async () => {
         session.miDebugger.sendCommand.mockReturnValue(resolveWith(''));
         const response = makeResponse();
 
         session.customRequest('trace-start', response, { file: '/tmp/l.esptrace', mode: 'bogus', pollMs: 5, coreMask: 0 });
+        await flush();
 
         expect(session.miDebugger.sendCommand).toHaveBeenCalledWith(
             'interpreter-exec console "monitor esp riscv_trace start loop \\"/tmp/l.esptrace\\""',
@@ -287,6 +298,7 @@ describe('adapter.ts — trace-* custom requests', () => {
         const response = makeResponse();
 
         session.customRequest('trace-stop', response, {});
+        await flush();
         await new Promise((r) => setImmediate(r));
 
         expect(session.sendErrorResponse).toHaveBeenCalledWith(
