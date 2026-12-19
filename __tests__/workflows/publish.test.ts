@@ -43,14 +43,20 @@ describe('GitHub Actions Publish Workflow', () => {
       expect(workflow.on).toBeDefined();
     });
 
+    test('workflow should trigger only on pushed release tags', () => {
+      const workflow = loadWorkflow().parsed;
+      expect(workflow.on.push.tags).toEqual(['[0-9]+.[0-9]+.[0-9]+*', 'v[0-9]+.[0-9]+.[0-9]+*']);
+      expect(workflow.on.push.branches).toBeUndefined();
+    });
+
     test('workflow should trigger on push events', () => {
       const { parsed: workflow } = loadWorkflow();
       expect(workflow.on).toHaveProperty('push');
     });
 
-    test('workflow should trigger on workflow_dispatch', () => {
-      const { parsed: workflow } = loadWorkflow();
-      expect(workflow.on).toHaveProperty('workflow_dispatch');
+    test('workflow should not be started by hand from a branch', () => {
+      const workflow = loadWorkflow().parsed;
+      expect(workflow.on).not.toHaveProperty('workflow_dispatch');
     });
   });
 
@@ -234,11 +240,12 @@ describe('GitHub Actions Publish Workflow', () => {
           if (step.run === 'npm --version') return 'check-npm-version';
           if (step.run === 'npm install') return 'install';
           if (step.run === 'npm run build') return 'build';
+          if (step.run.includes('GITHUB_REF_NAME')) return 'check-version';
         }
         return 'unknown';
       });
 
-      const expectedOrder = ['checkout', 'setup-node', 'update-npm', 'check-npm-version', 'install', 'build', 'publish'];
+      const expectedOrder = ['checkout', 'setup-node', 'update-npm', 'check-npm-version', 'install', 'build', 'check-version', 'publish'];
       expect(stepDescriptions).toEqual(expectedOrder);
     });
 
