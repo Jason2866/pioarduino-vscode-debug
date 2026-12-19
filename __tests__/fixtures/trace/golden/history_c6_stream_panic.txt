@@ -1,0 +1,51 @@
+# esp-riscv-trace history
+# source            __tests__/fixtures/trace/esp32c6_stream_panic.esptrace
+# chip              esp32c6  target_id=0x000d  revision=0x0001
+# core              0  owner=fw
+# packet_format     processor_trace_1_0  address_mode=delta
+# memory_mode       linear  wrap_state=not_wrapped
+# resync            mode=packet  threshold=128
+# buffer            capacity=76240  head_offset=76240
+# stream_start      fifo=0x00000000  intr=0x00000000  empty=no  full=no  overflow=no
+# capture           reason=unknown
+# stream            end=panic  state=stopped  error=none
+# app_elf_sha256    match  sha=8f2117f5148e0116  path=__tests__/fixtures/trace/esp32c6_stream.elf
+# rom_elf           missing-env  path=none
+# history           core=0  items=40  omitted=1416  instructions=47310
+# fault             illegal instruction in panic_abort  epc=0x40805890  tval=0x40805890
+#         pc    insns  outline                                                                   source
+0x4200f824        8    __bufio_get() {
+0x4200f68a        4      __bufio_setdir_locked()
+0x4200f826        7    } __bufio_get
+0x4200f86a        6  } getc_unlocked
+0x4200f878        4  __retarget_lock_release_recursive() {
+0x40801e34        6    check_lock_nonzero()                                                    /IDF/components/esp_libc/src/locks.c:358
+0x40801e38        4    _lock_release_recursive() {                                             /IDF/components/esp_libc/src/locks.c:359
+0x40801d08        7      lock_release_generic() {                                              /IDF/components/esp_libc/src/locks.c:223
+0x40801bb4        8        xTaskGetSchedulerState()                                            /IDF/components/esp_libc/src/locks.c:192
+                  1        interrupt 9 in <untraced> {
+0x40800024       36          ~> _interrupt_handler                                             /IDF/components/riscv/vectors_intc.S:63
+0x40800224       30          rtos_int_enter()                                                  /IDF/components/riscv/vectors.S:516
+0x4080026c        5          _global_interrupt_handler() {                                     /IDF/components/riscv/vectors.S:571
+0x408069b0       10            intr_get_item()                                                 /IDF/components/riscv/interrupt.c:65
+0x408069b8       14            SysTickIsrHandler() {                                           /IDF/components/riscv/interrupt.c:67
+0x40805e30        0              systimer_hal_get_counter_value() {                            /IDF/components/freertos/port_systick.c:140
+                  0                -- gap pc_out_of_image
+                  0                -- gap epoch_boundary
+0x40802132       15        start in esp_riscv_trace_ocd_switch_bank                            /IDF/components/esp_hal_debug_assist/esp32c6/include/hal/riscv_trace_ll.h:115
+0x40801e94        8      } esp_riscv_trace_ocd_switch_bank                                     /IDF/components/esp_riscv_trace/src/esp_riscv_trace.c:246
+0x408069ba        3    } trace_isr                                                             /IDF/components/riscv/interrupt.c:69
+0x40800270        9  } _global_interrupt_handler                                               /IDF/components/riscv/vectors.S:577
+0x4080028a       36  rtos_int_exit()                                                           /IDF/components/riscv/vectors.S:609
+                  1  interrupt 9 in <untraced> {
+0x40800024       36    ~> _interrupt_handler                                                   /IDF/components/riscv/vectors_intc.S:63
+0x40800224       30    rtos_int_enter()                                                        /IDF/components/riscv/vectors.S:516
+0x4080026c        5    _global_interrupt_handler() {                                           /IDF/components/riscv/vectors.S:571
+0x408069b0       10      intr_get_item()                                                       /IDF/components/riscv/interrupt.c:65
+0x408069b8       14      SysTickIsrHandler() {                                                 /IDF/components/riscv/interrupt.c:67
+0x40805e30        0        systimer_hal_get_counter_value() {                                  /IDF/components/freertos/port_systick.c:140
+                  0          -- gap pc_out_of_image
+0x40805890        0  !! illegal instruction in panic_abort  epc=0x40805890  tval=0x40805890    /IDF/components/esp_system/panic.c:508
+# summary           instructions=47458  syncs=42  traps=297  gaps=360
+#                   top_gap_reasons=pc_out_of_image=299, epoch_boundary=37, partial_frame=23
+#                   repeated_gaps=pc_out_of_image "pc=0x400003cc: vaddr 0x400003cc+2 below first executable segment" x294, partial_frame "frame cannot be reconstructed (7 of 9 bytes at physical-region end)" x20, pc_out_of_image "pc=0x400008bc: vaddr 0x400008bc+2 below first executable segment" x2

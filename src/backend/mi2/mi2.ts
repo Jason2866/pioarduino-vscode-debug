@@ -7,6 +7,32 @@ export function escape(str: string): string {
     return str.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
 }
 
+/**
+ * Kill a child and everything it started. Never throws: a forced stop must not
+ * take the debug adapter down with it.
+ */
+export function killProcessTree(proc: childProcess.ChildProcess): void {
+    const pid = proc.pid;
+    if (pid === undefined) {
+        return;
+    }
+    try {
+        if (process.platform === 'win32') {
+            // shell: true wraps platformio in cmd.exe; /T ends the whole tree
+            childProcess.spawn('taskkill', ['/pid', String(pid), '/T', '/F'], { stdio: 'ignore' }).on('error', () => undefined);
+            return;
+        }
+        // The child leads its own process group (spawned detached)
+        process.kill(-pid, 'SIGKILL');
+    } catch {
+        try {
+            proc.kill('SIGKILL');
+        } catch {
+            // Already gone
+        }
+    }
+}
+
 const MI_OUTPUT_REGEX = /^(?:\d*|undefined)[\*\+\=]|[\~\@\&\^]/;
 const GDB_PROMPT_REGEX = /(?:\d*|undefined)\(gdb\)/;
 const BREAK_COUNT_REGEX = /\d+/;
@@ -25,6 +51,11 @@ export class MI2 extends EventEmitter {
     private debugReadyTimeout: any;
     private buffer: string;
     private errbuf: string;
+    private consoleHistory: string[] = [];
+    // Records evicted from the front of consoleHistory, so a capture cursor
+    // taken before eviction still resolves to the right slice.
+    private consoleDropped = 0;
+    private static readonly CONSOLE_HISTORY_LIMIT = 512;
 
     constructor(
         public application: string,
@@ -47,6 +78,9 @@ export class MI2 extends EventEmitter {
                 cwd,
                 env,
                 shell: process.platform === 'win32',
+                // Own process group on POSIX, so a forced stop can end
+                // platformio together with its GDB and OpenOCD children.
+                detached: process.platform !== 'win32',
             });
 
             this.process.stdout.on('data', this.stdout.bind(this));
@@ -158,6 +192,14 @@ export class MI2 extends EventEmitter {
                                     }
                                 });
                             }
+                            if (record.type === 'console' || record.type === 'target') {
+                                this.consoleHistory.push(record.content);
+                                if (this.consoleHistory.length > MI2.CONSOLE_HISTORY_LIMIT) {
+                                    const removed = this.consoleHistory.length - MI2.CONSOLE_HISTORY_LIMIT;
+                                    this.consoleHistory.splice(0, removed);
+                                    this.consoleDropped += removed;
+                                }
+                            }
                             this.log(record.type, record.content);
                         } else if (record.type === 'exec') {
                             this.emit('exec-async-output', parsed);
@@ -223,54 +265,72 @@ export class MI2 extends EventEmitter {
         });
     }
 
-    /** Sends -gdb-exit; optional force-kill after 1s. */
-    stop(forceKill: boolean = false): void {
-        if (forceKill) {
-            const proc = this.process;
-            const killTimeout = setTimeout(() => {
-                process.kill(-proc.pid);
-            }, 1000);
-            this.process.on('exit', (code: any) => {
-                clearTimeout(killTimeout);
-            });
-        }
+    /**
+     * Sends -gdb-exit. With `forceKill`, kills the process tree when it has
+     * not exited after `MI2.EXIT_TIMEOUT_MS`. Resolves once the process is gone
+     * or the kill was sent.
+     */
+    stop(forceKill: boolean = false): Promise<void> {
+        const exited = forceKill ? this.exitOrKill(MI2.EXIT_TIMEOUT_MS) : Promise.resolve();
         this.sendRaw('-gdb-exit');
+        return exited;
     }
 
-    /** Sends -target-detach with fallback kill. */
-    detach(): void {
-        const proc = this.process;
-        const killTimeout = setTimeout(() => {
-            process.kill(-proc.pid);
-        }, 1000);
-        this.process.on('exit', (code: any) => {
-            clearTimeout(killTimeout);
-        });
+    /** Sends -target-detach, killing the process tree if it does not exit in time. */
+    detach(): Promise<void> {
+        const exited = this.exitOrKill(MI2.EXIT_TIMEOUT_MS);
         this.sendRaw('-target-detach');
+        return exited;
+    }
+
+    // platformio resets the target through OpenOCD before GDB exits, which can
+    // take well over a second.
+    static readonly EXIT_TIMEOUT_MS = 3000;
+
+    /** Resolve when the process exits, or kill its tree after `timeoutMs` and resolve. */
+    private exitOrKill(timeoutMs: number): Promise<void> {
+        const proc = this.process;
+        if (!proc || proc.exitCode !== null || proc.signalCode !== null) {
+            return Promise.resolve();
+        }
+        return new Promise((resolve) => {
+            const timer = setTimeout(() => {
+                killProcessTree(proc);
+                resolve();
+            }, timeoutMs);
+            proc.once('exit', () => {
+                clearTimeout(timer);
+                resolve();
+            });
+        });
     }
 
     /** Interrupts a thread. */
     interrupt(threadId: number): Promise<boolean> {
-        return new Promise((resolve, reject) => {
-            this.sendCommand(`exec-interrupt --thread ${threadId}`).then(
-                (result) => {
-                    resolve(result.resultRecords.resultClass === 'done');
-                },
-                reject
-            );
+        return this.withThreadOrAll('exec-interrupt', threadId).then(
+            (result) => result.resultRecords.resultClass === 'done'
+        );
+    }
+
+    /**
+     * Runs a command for one thread. Pause and continue act on every thread in
+     * all-stop mode, so when GDB no longer knows the thread (a FreeRTOS task
+     * that ended, such as `main` after app_main returns) it runs for all.
+     */
+    private withThreadOrAll(command: string, threadId: number): Promise<any> {
+        return this.sendCommand(`${command} --thread ${threadId}`).catch((err) => {
+            if (/invalid thread id/i.test(String(err?.message ?? err))) {
+                return this.sendCommand(command);
+            }
+            throw err;
         });
     }
 
     /** Continues a thread. */
     continue(threadId: number): Promise<boolean> {
-        return new Promise((resolve, reject) => {
-            this.sendCommand(`exec-continue --thread ${threadId}`).then(
-                (result) => {
-                    resolve(result.resultRecords.resultClass === 'running');
-                },
-                reject
-            );
-        });
+        return this.withThreadOrAll('exec-continue', threadId).then(
+            (result) => result.resultRecords.resultClass === 'running'
+        );
     }
 
     /** Steps to next line/instruction. */
@@ -601,17 +661,30 @@ export class MI2 extends EventEmitter {
         this.process.stdin.write(raw + '\n');
     }
 
-    /** Sends numbered MI command; resolves on reply. */
-    sendCommand(command: string, suppressErrors: boolean = false): Promise<MINode> {
+    /** Sends numbered MI command; resolves on reply. Optionally captures console/target stream output. */
+    sendCommand(command: string, suppressErrors: boolean = false, captureConsole: boolean = false): Promise<MINode> {
         const token = this.currentToken++;
+        // Cursor in the logical stream (history + dropped), not the live array.
+        const consoleStart = this.consoleHistory.length + this.consoleDropped;
         return new Promise((resolve, reject) => {
             this.handlers[token] = (result: MINode) => {
+                if (captureConsole) {
+                    // A negative cursor means the oldest retained records were
+                    // evicted; the retained tail is still the newest captured
+                    // output, so clamp the offset to zero.
+                    const from = Math.max(0, consoleStart - this.consoleDropped);
+                    result.consoleOutput = this.consoleHistory.slice(from).join('');
+                }
                 if (result && result.resultRecords && result.resultRecords.resultClass === 'error') {
                     if (suppressErrors) {
                         this.log('stderr', `WARNING: Error executing command '${command}'`);
                         resolve(result);
                     } else {
-                        reject(new MIError(result.result('msg') || 'Internal error', command));
+                        const error = new MIError(result.result('msg') || 'Internal error', command);
+                        if (captureConsole) {
+                            error.consoleOutput = result.consoleOutput;
+                        }
+                        reject(error);
                     }
                 } else {
                     resolve(result);

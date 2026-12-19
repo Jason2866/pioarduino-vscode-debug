@@ -4,6 +4,58 @@ All notable changes to this project will be documented in this file.
 
 ---
 
+## [1.3.2] - 2026-12-19
+
+### Fixed
+
+- **Trace capture with a running target:** start, stop and dump work while the target runs. GDB only sends OpenOCD commands while the target is halted, so the adapter halts it for the command and resumes it afterwards, without showing a stop.
+- **Stopping a stream capture:** a stream stop no longer fails when the target halted inside the firmware's bank switch interrupt. The adapter runs the target briefly and tries again.
+- **Trace command errors** show GDB's own message when OpenOCD printed none, such as "Cannot execute this command while the target is running."
+- **Function breakpoints** can be removed again. Removing the last one left the request unanswered and the breakpoint active.
+- **Pause and continue** no longer fail with "Invalid thread id" after the FreeRTOS task they name has ended, such as `main` after `app_main` returns.
+- **Session start:** the halt while PlatformIO initializes is no longer reported as an exception, and the start stop names a thread that exists, so the call stack shows at once.
+
+### Documentation
+
+- Live capture needs firmware with the `esp_riscv_trace` component from ESP-IDF `master`; ESP-IDF 6.2.0 is refused by OpenOCD 20261216.
+
+---
+
+## [1.3.1] - 2026-12-19
+
+### Fixed
+
+- **Trace: Probe OpenOCD Trace Support** no longer reports failure on a working setup. It now asks OpenOCD for help on `esp riscv_trace` and checks the listed subcommands.
+- **Trace: Stop Capture** no longer gets stuck when OpenOCD has already ended the capture (after `captureTimeoutMs`, a panic or a target reset). The recording state is cleared and the written file is offered for opening.
+- Failed trace commands now show OpenOCD's own error message instead of only "Trace command failed".
+- Large stream captures no longer freeze the editor. Analysis runs in chunks behind a progress notification with **Cancel**.
+- History JSON (`Trace: Show History` with `historyJson`) writes `null` for an unknown file and line, matching `esp-riscv-trace`.
+- The ROM ELF lookup no longer picks another chip's ROM file whose name starts with the same chip name (for example `esp32c61` for `esp32c6`).
+
+### Added
+
+- Setting `platformio-debug.trace.maxStreamBytes` (default 256 KB per core): stream captures above it decode only their newest banks, so the trace still ends at the stop or fault. The inspector shows how many earlier banks were skipped. `0` decodes the whole capture.
+
+## [1.3.0] - 2026-12-19
+
+### Added
+
+- **ESP32 RISC-V hardware trace** for ESP32-C5, C6, C61, H2, H21, H4, P4 and S31. It records the instructions the CPU ran, so you can see how the firmware reached a crash or panic.
+  - Decodes `.esptrace` captures and core dumps in the extension itself, with no Python tools needed. Output matches Espressif's `esp-riscv-trace` 0.4.0.
+  - Live capture through OpenOCD (`esp riscv_trace`) in loop mode, which keeps the latest trace in the buffer, or stream mode, which writes the trace to a file while the target runs. Needs `openocd-esp32` v0.12.0-esp32-20261216 or newer (`tool-openocd-esp32` 2.1200.20261216).
+  - New **Trace** sidebar: capture controls, the loaded capture, per-core diagnostics, the fault, and a call history tree.
+  - New **Trace Inspector** panel with Overview, Instructions, Fault Origin, History, Stats and Profile tabs. Includes source links, readable RISC-V disassembly, trap cause names, a "last N instructions before the fault" view, sortable function and basic-block stats, and a zoomable flame graph.
+  - Commands to decode a capture and to show stats, call history, profiles (folded stacks or speedscope) and the fault origin.
+  - Finds the ELF, ROM ELF, toolchain and chip from the PlatformIO project, with a fallback to ESP-IDF builds.
+  - New `platformio-debug.trace.*` settings, including capture mode, duration, core mask and poll interval.
+  - See [ESP32_RISCV_TRACE_GUIDE.md](ESP32_RISCV_TRACE_GUIDE.md) for setup and usage.
+
+### Changed
+
+- Updated dependencies: `pioarduino-node-helpers` 12.8.0, TypeScript 6, webpack 5.114 and webpack-cli 7, Jest 30.5, `js-yaml` 5.
+
+---
+
 ## [1.2.1] - 2026-11-28
 
 ### Added

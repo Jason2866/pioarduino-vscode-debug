@@ -1,6 +1,6 @@
 {
   "name": "pioarduino-vscode-debug",
-  "version": "1.2.1",
+  "version": "1.3.2",
   "description": "pioarduino debugger for VSCode with MI3/MI4 support",
   "main": "dist/extension.js",
   "engines": {
@@ -9,6 +9,242 @@
   "repository": {
     "type": "git",
     "url": "git+https://github.com/Jason2866/pioarduino-vscode-debug.git"
+  },
+  "contributes": {
+    "commands": [
+      {
+        "command": "platformio-debug.trace.resolveContext",
+        "title": "Trace: Resolve Context",
+        "category": "PlatformIO Debug"
+      },
+      {
+        "command": "platformio-debug.trace.inspectCapture",
+        "title": "Trace: Show Capture Header",
+        "category": "PlatformIO Debug"
+      },
+      {
+        "command": "platformio-debug.trace.probeCapture",
+        "title": "Trace: Probe OpenOCD Trace Support",
+        "category": "PlatformIO Debug"
+      },
+      {
+        "command": "platformio-debug.trace.startCapture",
+        "title": "Trace: Start Capture",
+        "category": "PlatformIO Debug"
+      },
+      {
+        "command": "platformio-debug.trace.stopCapture",
+        "title": "Trace: Stop Capture",
+        "category": "PlatformIO Debug"
+      },
+      {
+        "command": "platformio-debug.trace.dumpCapture",
+        "title": "Trace: Dump Capture",
+        "category": "PlatformIO Debug"
+      },
+      {
+        "command": "platformio-debug.trace.decode",
+        "title": "Trace: Decode Capture",
+        "category": "PlatformIO Debug"
+      },
+      {
+        "command": "platformio-debug.trace.stats",
+        "title": "Trace: Show Stats",
+        "category": "PlatformIO Debug"
+      },
+      {
+        "command": "platformio-debug.trace.history",
+        "title": "Trace: Show History",
+        "category": "PlatformIO Debug"
+      },
+      {
+        "command": "platformio-debug.trace.profile",
+        "title": "Trace: Show Profile",
+        "category": "PlatformIO Debug"
+      },
+      {
+        "command": "platformio-debug.trace.origin",
+        "title": "Trace: Show Fault Origin",
+        "category": "PlatformIO Debug"
+      },
+      {
+        "command": "platformio-debug.trace.openCaptureFolder",
+        "title": "Trace: Open Capture Folder",
+        "category": "PlatformIO Debug"
+      },
+      {
+        "command": "platformio-debug.trace.openInspector",
+        "title": "Trace: Open Trace Inspector",
+        "category": "PlatformIO Debug"
+      },
+      {
+        "command": "platformio-debug.trace.openLocation",
+        "title": "Trace: Open Source Location",
+        "category": "PlatformIO Debug"
+      },
+      {
+        "command": "platformio-debug.trace.loadCapture",
+        "title": "Trace: Open Capture in Inspector",
+        "category": "PlatformIO Debug"
+      },
+      {
+        "command": "platformio-debug.trace.clearCapture",
+        "title": "Trace: Clear Loaded Capture",
+        "category": "PlatformIO Debug"
+      }
+    ],
+    "views": {
+      "debug": [
+        {
+          "id": "platformio-debug.traceView",
+          "name": "ESP32 Trace",
+          "when": "config.platformio-debug.trace.enabled"
+        }
+      ]
+    },
+    "menus": {
+      "view/title": [
+        {
+          "command": "platformio-debug.trace.loadCapture",
+          "when": "view == platformio-debug.traceView",
+          "group": "navigation"
+        },
+        {
+          "command": "platformio-debug.trace.openInspector",
+          "when": "view == platformio-debug.traceView",
+          "group": "navigation"
+        },
+        {
+          "command": "platformio-debug.trace.clearCapture",
+          "when": "view == platformio-debug.traceView",
+          "group": "navigation"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "PlatformIO Debug Trace",
+      "properties": {
+        "platformio-debug.trace.enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Enable ESP32 RISC-V trace commands and auto-decode."
+        },
+        "platformio-debug.trace.captureDir": {
+          "type": "string",
+          "default": ".pio/debug-trace",
+          "description": "Directory for trace capture files (relative to workspace root or absolute)."
+        },
+        "platformio-debug.trace.core": {
+          "type": ["integer", "null"],
+          "default": null,
+          "minimum": 0,
+          "description": "Core ID filter for trace analysis commands. Null decodes all cores in the capture."
+        },
+        "platformio-debug.trace.mode": {
+          "type": "string",
+          "default": "loop",
+          "enum": ["loop", "stream"],
+          "enumDescriptions": ["Ring buffer that keeps the latest trace, read when the capture stops.", "OpenOCD reads each full bank while the target runs and appends it to the file, so the buffer size does not limit the capture. Needs OpenOCD v0.12.0-esp32-20261216 or newer."],
+          "description": "Trace capture mode sent to OpenOCD `esp riscv_trace start`."
+        },
+        "platformio-debug.trace.autoDecodeOnStop": {
+          "type": "boolean",
+          "default": false,
+          "description": "Automatically decode the last capture file when a debug session terminates."
+        },
+        "platformio-debug.trace.elfPath": {
+          "type": "string",
+          "default": "",
+          "description": "Path to the firmware ELF used for trace decoding. Empty auto-detects from the active debug session or .pio/build/<env>/."
+        },
+        "platformio-debug.trace.chip": {
+          "type": "string",
+          "default": "",
+          "description": "Trace-capable chip override (e.g. esp32c5, esp32c6, esp32s31). Empty auto-detects from the ELF/board."
+        },
+        "platformio-debug.trace.targetArch": {
+          "type": "string",
+          "default": "",
+          "enum": ["", "riscv", "xtensa"],
+          "description": "Target architecture override. Empty auto-detects from the ELF machine type."
+        },
+        "platformio-debug.trace.coreDir": {
+          "type": "string",
+          "default": "",
+          "description": "PlatformIO core directory. Empty uses PLATFORMIO_CORE_DIR or ~/.platformio."
+        },
+        "platformio-debug.trace.packagesDir": {
+          "type": "string",
+          "default": "",
+          "description": "PlatformIO packages directory for toolchain discovery. Empty uses <coreDir>/packages."
+        },
+        "platformio-debug.trace.buildDir": {
+          "type": "string",
+          "default": "",
+          "description": "Build directory for ELF discovery. Empty auto-detects from platformio.ini."
+        },
+        "platformio-debug.trace.usePlatformIOConfig": {
+          "type": "boolean",
+          "default": true,
+          "description": "Use platformio.ini to resolve build directory and board for trace decoding."
+        },
+        "platformio-debug.trace.gdbPath": {
+          "type": "string",
+          "default": "",
+          "description": "Path to riscv32-esp-elf-gdb. Empty auto-detects from the PlatformIO RISC-V toolchain."
+        },
+        "platformio-debug.trace.addr2linePath": {
+          "type": "string",
+          "default": "",
+          "description": "Path to riscv32-esp-elf-addr2line for source line resolution. Empty auto-detects from the RISC-V toolchain."
+        },
+        "platformio-debug.trace.openocdPath": {
+          "type": "string",
+          "default": "",
+          "description": "Path to OpenOCD. Empty auto-detects tool-openocd-esp32."
+        },
+        "platformio-debug.trace.romElfPath": {
+          "type": "string",
+          "default": "",
+          "description": "Path to the chip ROM ELF for layered symbol resolution. Empty auto-detects from tool-esp-rom-elfs or ESP-IDF roms.json."
+        },
+        "platformio-debug.trace.captureTimeoutMs": {
+          "type": "number",
+          "default": 0,
+          "minimum": 0,
+          "description": "Capture duration in milliseconds, sent as `-duration` to OpenOCD trace start. 0 captures until the trace is stopped."
+        },
+        "platformio-debug.trace.captureCoreMask": {
+          "type": ["integer", "null"],
+          "default": null,
+          "minimum": 1,
+          "description": "Mask of the cores to capture, sent as `-cores` to OpenOCD trace start (for example 2 for core 1 only). Null captures every traced core."
+        },
+        "platformio-debug.trace.capturePollMs": {
+          "type": "number",
+          "default": 0,
+          "minimum": 0,
+          "description": "Stream capture only: bank poll period in milliseconds, sent as `-poll` to OpenOCD trace start. 0 uses the OpenOCD default (10 ms)."
+        },
+        "platformio-debug.trace.maxStreamBytes": {
+          "type": "integer",
+          "default": 262144,
+          "minimum": 0,
+          "description": "Stream captures: decode at most this many bytes of each core, keeping the newest banks so the trace still ends at the stop or fault. Each byte takes roughly 500 bytes of memory to analyze. 0 decodes the whole capture."
+        },
+        "platformio-debug.trace.historyJson": {
+          "type": "boolean",
+          "default": false,
+          "description": "Emit history as JSON instead of the text format."
+        },
+        "platformio-debug.trace.profileFormat": {
+          "type": "string",
+          "default": "folded",
+          "enum": ["folded", "speedscope"],
+          "description": "Profile output format for the Trace: Show Profile command."
+        }
+      }
+    }
   },
   "scripts": {
     "build": "webpack --mode production",
@@ -19,19 +255,19 @@
   "dependencies": {
     "@vscode/debugadapter": "^1.68.0",
     "@vscode/debugprotocol": "^1.68.0",
-    "fast-xml-parser": "^5.2.5"
+    "fast-xml-parser": "^5.2.5",
+    "pioarduino-node-helpers": "^12.8.0"
   },
   "devDependencies": {
     "@types/jest": "^30.0.0",
-    "@types/js-yaml": "^4.0.9",
-    "@types/node": "^22.19.17",
+    "@types/node": "^26.6.12",
     "@types/vscode": "~1.82.0",
-    "jest": "^30.3.0",
-    "js-yaml": "^4.1.1",
-    "ts-jest": "^29.4.9",
-    "ts-loader": "^9.5.7",
-    "typescript": "^5.9.3",
-    "webpack": "~5.105.4",
-    "webpack-cli": "~6.0.1"
+    "jest": "^30.5.2",
+    "js-yaml": "^5.6.1",
+    "ts-jest": "^29.4.15",
+    "ts-loader": "^9.6.2",
+    "typescript": "^6.0.3",
+    "webpack": "~5.114.1",
+    "webpack-cli": "~7.3.3"
   }
 }

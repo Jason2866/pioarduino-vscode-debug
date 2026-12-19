@@ -28,17 +28,63 @@ const createMockThenable = (resolvedValue?: any): Promise<any> => {
     return Promise.resolve(resolvedValue)
 }
 
+export enum ProgressLocation {
+    SourceControl = 1,
+    Window = 10,
+    Notification = 15,
+}
+
 export const window = {
     createOutputChannel: jest.fn().mockReturnValue(mockOutputChannel),
     showErrorMessage: jest.fn().mockImplementation(() => createMockThenable(undefined)),
     showWarningMessage: jest.fn().mockImplementation(() => createMockThenable(undefined)),
     showInformationMessage: jest.fn().mockImplementation(() => createMockThenable(undefined)),
     showOpenDialog: jest.fn().mockImplementation(() => Promise.resolve(undefined)),
+    showSaveDialog: jest.fn().mockImplementation(() => Promise.resolve(undefined)),
+    showTextDocument: jest.fn().mockImplementation(() => Promise.resolve(undefined)),
     showQuickPick: jest.fn().mockImplementation(() => Promise.resolve(undefined)),
     showInputBox: jest.fn().mockImplementation(() => Promise.resolve(undefined)),
+    withProgress: jest.fn().mockImplementation((_options: unknown, task: (progress: unknown, token: unknown) => unknown) =>
+        Promise.resolve(task({ report: jest.fn() }, { isCancellationRequested: false, onCancellationRequested: jest.fn() }))
+    ),
+    createTreeView: jest.fn().mockImplementation(() => ({
+        dispose: jest.fn(),
+        onDidExpandElement: jest.fn().mockReturnValue({ dispose: jest.fn() }),
+        onDidCollapseElement: jest.fn().mockReturnValue({ dispose: jest.fn() }),
+        reveal: jest.fn()
+    })),
+    registerTreeDataProvider: jest.fn().mockReturnValue({ dispose: jest.fn() }),
+    createTextEditorDecorationType: jest.fn().mockReturnValue({ dispose: jest.fn(), key: 'mock' }),
     activeTextEditor: undefined,
     visibleTextEditors: [],
-    onDidChangeActiveTextEditor: jest.fn().mockReturnValue({ dispose: jest.fn() })
+    onDidChangeActiveTextEditor: jest.fn().mockReturnValue({ dispose: jest.fn() }),
+    onDidChangeTextEditorSelection: jest.fn().mockReturnValue({ dispose: jest.fn() }),
+    createWebviewPanel: jest.fn().mockImplementation(() => ({
+        title: '',
+        reveal: jest.fn(),
+        dispose: jest.fn(),
+        onDidDispose: jest.fn().mockReturnValue({ dispose: jest.fn() }),
+        webview: {
+            html: '',
+            postMessage: jest.fn().mockResolvedValue(true),
+            onDidReceiveMessage: jest.fn().mockReturnValue({ dispose: jest.fn() }),
+        },
+    })),
+}
+
+export const ViewColumn = {
+    One: 1,
+    Two: 2,
+    Three: 3,
+}
+
+export const languages = {
+    registerDocumentLinkProvider: jest.fn().mockReturnValue({ dispose: jest.fn() }),
+}
+
+export class DocumentLink {
+    public tooltip: string | undefined
+    constructor(public range: any, public target?: any) {}
 }
 
 export const env = {
@@ -62,18 +108,26 @@ export const debug = {
     activeDebugSession: undefined,
     onDidChangeActiveDebugSession: jest.fn().mockReturnValue({ dispose: jest.fn() }),
     onDidStartDebugSession: jest.fn().mockReturnValue({ dispose: jest.fn() }),
-    onDidTerminateDebugSession: jest.fn().mockReturnValue({ dispose: jest.fn() })
+    onDidTerminateDebugSession: jest.fn().mockReturnValue({ dispose: jest.fn() }),
+    onDidReceiveDebugSessionCustomEvent: jest.fn().mockReturnValue({ dispose: jest.fn() }),
+    registerDebugConfigurationProvider: jest.fn().mockReturnValue({ dispose: jest.fn() })
 }
 
 export const workspace = {
     workspaceFolders: undefined,
+    rootPath: undefined,
+    textDocuments: [],
     onDidChangeWorkspaceFolders: jest.fn().mockReturnValue({ dispose: jest.fn() }),
+    onDidChangeTextDocument: jest.fn().mockReturnValue({ dispose: jest.fn() }),
+    onDidCloseTextDocument: jest.fn().mockReturnValue({ dispose: jest.fn() }),
+    onDidChangeConfiguration: jest.fn().mockReturnValue({ dispose: jest.fn() }),
     getConfiguration: jest.fn().mockReturnValue({
         get: jest.fn(),
         has: jest.fn(),
         update: jest.fn().mockResolvedValue(undefined)
     }),
-    registerTextDocumentContentProvider: jest.fn().mockReturnValue({ dispose: jest.fn() })
+    registerTextDocumentContentProvider: jest.fn().mockReturnValue({ dispose: jest.fn() }),
+    openTextDocument: jest.fn().mockImplementation(() => Promise.resolve({}))
 }
 
 export const EventEmitter = jest.fn().mockImplementation(() => ({
@@ -155,6 +209,7 @@ export class TreeItem {
 // Default export
 export default {
     window,
+    ProgressLocation,
     env,
     Uri,
     commands,
@@ -167,5 +222,8 @@ export default {
     Range,
     ThemeIcon,
     ThemeColor,
-    TreeItem
+    TreeItem,
+    ViewColumn,
+    languages,
+    DocumentLink
 }

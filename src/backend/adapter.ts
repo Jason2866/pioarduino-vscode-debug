@@ -19,7 +19,7 @@ import { StoppedEvent, AdapterOutputEvent } from '../common';
 import { hexFormat, encodeDisassembly, parseQuery } from '../utils';
 import { VariableObject, MIError } from './mi2/types';
 import { expandValue } from './expand_value';
-import { MI2 } from './mi2/mi2';
+import { escape, MI2 } from './mi2/mi2';
 import { MINode } from './mi_parse';
 import { RTOSManager, RTOSThread, RTOSType } from './rtos';
 import { SymbolTable } from './symbols';
@@ -48,15 +48,31 @@ class CustomContinuedEvent extends Event {
 }
 
 /** DAP implementation on top of GDB/MI2. */
+/** Bounds for halting and resuming around trace commands. */
+const AdapterTraceLimits = {
+    /** Attempts to stop a stream while a core waits in the bank switch interrupt. */
+    STOP_RETRIES: 25,
+    /** Run time before the next attempt, multiplied by the attempt number. */
+    RETRY_RUN_MS: 5,
+};
+
 export class GDBDebugSession extends DebugSession {
     private variableHandles = new Handles<string | VariableObject | ExtendedVariable>(131072);
     private variableHandlesReverse: { [name: string]: number } = {};
     private forceDisassembly: boolean = false;
     private activeEditorPath: string | null = null;
     private currentThreadId: number = 0;
+    /** True once PlatformIO's init script has finished and the start stop was reported. */
+    private initCompleted: boolean = false;
+    /** While > 0, halts and resumes made for a trace command are not reported to the client. */
+    private quietRunStateChanges = 0;
+    /** Set when a breakpoint, step, signal or exception stops the target during a quiet resume. */
+    private realStopWhileQuiet = false;
     private stopped: boolean = false;
     private stoppedReason: string = '';
     private breakpointMap: Map<string, any[]> = new Map();
+    /** GDB numbers of the breakpoints set by the last setFunctionBreakpoints request. */
+    private functionBreakpointNumbers: number[] = [];
     private frameIdMap: Map<number, { threadId: number; frameLevel: number }> = new Map();
     private nextFrameId: number = 256;
     private fileExistsCache: Map<string, boolean> = new Map();
@@ -128,9 +144,12 @@ export class GDBDebugSession extends DebugSession {
         this.attached = false;
         this.started = false;
         this.crashed = false;
+        this.initCompleted = false;
+        this.currentThreadId = 0;
         this.debugReady = false;
         this.stopped = false;
         this.breakpointMap = new Map();
+        this.functionBreakpointNumbers = [];
         this.frameIdMap = new Map();
         this.nextFrameId = 256;
         this.fileExistsCache = new Map();
@@ -152,12 +171,14 @@ export class GDBDebugSession extends DebugSession {
         this.miDebugger.printCalls = !!this.args.showDevDebugOutput;
         this.miDebugger.debugOutput = !!this.args.showDevDebugOutput;
 
-        this.miDebugger.once('debug-ready', () => {
+        this.miDebugger.once('debug-ready', async () => {
             this.debugReady = true;
+            this.initCompleted = true;
             this.stopped = true;
             this.stoppedReason = 'start';
-            this.sendEvent(new StoppedEvent('start', this.currentThreadId, true));
-            this.sendEvent(new CustomStopEvent('start', this.currentThreadId));
+            const threadId = await this.resolveStopThreadId();
+            this.sendEvent(new StoppedEvent('start', threadId, true));
+            this.sendEvent(new CustomStopEvent('start', threadId));
         });
 
         this.miDebugger
@@ -179,6 +200,15 @@ export class GDBDebugSession extends DebugSession {
                                 102,
                                 `Failed to load symbols from executable file: ${err.toString()}`
                             );
+                        } else {
+                            // Without a toolchain the symbol table is optional: debug
+                            // without it instead of leaving the launch unanswered.
+                            this.handleMsg(
+                                'stderr',
+                                `No toolchainBinDir given, continuing without the symbol table: ${err.toString()}\n`
+                            );
+                            this.started = true;
+                            this.sendResponse(response);
                         }
                     }
                 },
@@ -238,6 +268,14 @@ export class GDBDebugSession extends DebugSession {
                 this.disassembleRequest(response, args);
                 break;
 
+            case 'trace-probe':
+            case 'trace-status':
+            case 'trace-start':
+            case 'trace-stop':
+            case 'trace-dump':
+                this.traceCommandRequest(response, command, args);
+                break;
+
             case 'execute-command':
                 let cmd: string = args.command;
                 cmd = cmd.startsWith('-') ? cmd.substring(1) : `interpreter-exec console "${cmd}"`;
@@ -256,6 +294,180 @@ export class GDBDebugSession extends DebugSession {
             default:
                 response.body = { error: 'Invalid command.' };
                 this.sendResponse(response);
+        }
+    }
+
+    /** Sends an `esp riscv_trace` OpenOCD command through the GDB monitor channel. */
+    private traceCommandRequest(response: any, command: string, args: any): void {
+        if (!this.miDebugger || !this.miDebugger.isReady()) {
+            this.sendErrorResponse(response, 111, 'No active debug session.');
+            return;
+        }
+
+        // The monitor string runs as a Jim Tcl script inside double quotes, so
+        // Tcl metacharacters in the path (\, ", $, [, ]) must be escaped too —
+        // e.g. a Windows path's `\t` would otherwise become a tab.
+        const quotePath = (p: string): string => `"${p.replace(/[\\"$[\]]/g, '\\$&')}"`;
+        let monitorCmd: string;
+        switch (command) {
+            case 'trace-probe':
+                // A bare command group fails in OpenOCD (it prints usage and
+                // returns an error), while `help` succeeds either way and lists
+                // the subcommands only when they exist.
+                monitorCmd = 'help esp riscv_trace';
+                break;
+            case 'trace-status':
+                monitorCmd = 'esp riscv_trace info';
+                break;
+            case 'trace-start': {
+                if (!args || !args.file) {
+                    this.sendErrorResponse(response, 112, 'trace-start requires a file argument.');
+                    return;
+                }
+                const mode = args.mode === 'stream' ? 'stream' : 'loop';
+                const positiveInt = (v: unknown): number | undefined =>
+                    typeof v === 'number' && Number.isFinite(v) && v > 0 ? Math.floor(v) : undefined;
+                // Options follow the file: start <loop|stream> <file> [-duration <ms>] [-cores <mask>] [-poll <ms>]
+                let options = '';
+                const duration = positiveInt(args.timeoutMs);
+                if (duration !== undefined) {
+                    options += ` -duration ${duration}`;
+                }
+                const cores = positiveInt(args.coreMask);
+                if (cores !== undefined) {
+                    options += ` -cores 0x${cores.toString(16)}`;
+                }
+                const poll = positiveInt(args.pollMs);
+                if (mode === 'stream' && poll !== undefined) {
+                    options += ` -poll ${poll}`;
+                }
+                monitorCmd = `esp riscv_trace start ${mode} ${quotePath(args.file)}${options}`;
+                break;
+            }
+            case 'trace-stop':
+                monitorCmd = 'esp riscv_trace stop';
+                break;
+            case 'trace-dump': {
+                if (!args || !args.file) {
+                    this.sendErrorResponse(response, 113, 'trace-dump requires a file argument.');
+                    return;
+                }
+                monitorCmd = `esp riscv_trace dump ${quotePath(args.file)}`;
+                break;
+            }
+            default:
+                this.sendErrorResponse(response, 114, `Unknown trace command: ${command}`);
+                return;
+        }
+
+        const miCmd = `interpreter-exec console "monitor ${escape(monitorCmd)}"`;
+        void this.runTraceMonitorCommand(command, miCmd).then(({ result, err, retries }) => {
+            if (!err) {
+                response.body = {
+                    command,
+                    resultClass: result.resultRecords ? result.resultRecords.resultClass : undefined,
+                    output: result.consoleOutput ?? '',
+                    ...(retries ? { retries } : {}),
+                };
+                this.sendResponse(response);
+                return;
+            }
+            // OpenOCD prints why a command failed on the console; GDB itself
+            // only reports a generic Rcmd error.
+            const output = typeof err?.consoleOutput === 'string' ? err.consoleOutput.trim() : '';
+            const gdbMessage = err && err.message ? String(err.message) : '';
+            response.body = { command, error: err && err.toString ? err.toString() : String(err), output };
+            const detail = output ? output.split(/\r?\n/).filter((l: string) => l.trim()).slice(-3).join(' ') : gdbMessage;
+            const reason = detail ? `: ${detail}` : '';
+            this.sendErrorResponse(response, 115, `Trace command failed: ${monitorCmd}${reason}`);
+        });
+    }
+
+    /**
+     * Runs an `esp riscv_trace` monitor command. GDB sends monitor commands only
+     * while the target is halted, so a running target is halted first and resumed
+     * afterwards. OpenOCD refuses to stop a stream while a core is halted inside
+     * the firmware's bank switch interrupt, where the firmware waits for OpenOCD
+     * to drain a bank; the target then runs briefly and the stop is retried.
+     * These halts and resumes are not reported to the client. A breakpoint or
+     * exception hit while the target runs briefly is reported, and the target
+     * then stays halted there.
+     */
+    private async runTraceMonitorCommand(
+        command: string,
+        miCmd: string
+    ): Promise<{ result?: any; err?: any; retries: number }> {
+        const wasRunning = !this.stopped;
+        let retries = 0;
+        this.quietRunStateChanges++;
+        this.realStopWhileQuiet = false;
+        try {
+            if (wasRunning && !(await this.haltQuietly())) {
+                return { err: new Error('Could not halt the target to run the trace command.'), retries };
+            }
+            let outcome = await this.sendMonitor(miCmd);
+            while (
+                command === 'trace-stop' &&
+                outcome.err &&
+                /bank switch interrupt/i.test(String(outcome.err.consoleOutput ?? '')) &&
+                retries < AdapterTraceLimits.STOP_RETRIES &&
+                !this.realStopWhileQuiet
+            ) {
+                retries++;
+                await this.resumeQuietly();
+                await new Promise((resolve) => setTimeout(resolve, AdapterTraceLimits.RETRY_RUN_MS * retries));
+                if (this.realStopWhileQuiet || !(await this.haltQuietly())) {
+                    break;
+                }
+                outcome = await this.sendMonitor(miCmd);
+            }
+            if (wasRunning && !this.realStopWhileQuiet) {
+                await this.resumeQuietly();
+            }
+            return { ...outcome, retries };
+        } finally {
+            this.quietRunStateChanges--;
+            if (retries > 0 && !wasRunning && !this.realStopWhileQuiet && this.stopped) {
+                // The target halted somewhere else than where the client saw it stop.
+                const threadId = await this.resolveStopThreadId();
+                this.sendEvent(new StoppedEvent('pause', threadId, true));
+                this.sendEvent(new CustomStopEvent('pause', threadId));
+            }
+        }
+    }
+
+    private sendMonitor(miCmd: string): Promise<{ result?: any; err?: any }> {
+        return this.miDebugger.sendCommand(miCmd, false, true).then(
+            (result) => ({ result }),
+            (err) => ({ err })
+        );
+    }
+
+    /** Halts a running target without reporting the stop. Resolves false on timeout. */
+    private haltQuietly(timeoutMs = 5000): Promise<boolean> {
+        if (this.stopped) {
+            return Promise.resolve(true);
+        }
+        return new Promise((resolve) => {
+            const onStop = () => {
+                clearTimeout(timer);
+                resolve(true);
+            };
+            const timer = setTimeout(() => {
+                this.miDebugger.removeListener('generic-stopped', onStop);
+                resolve(false);
+            }, timeoutMs);
+            this.miDebugger.once('generic-stopped', onStop);
+            this.miDebugger.sendCommand('exec-interrupt').catch(() => undefined);
+        });
+    }
+
+    /** Resumes the target without reporting it. */
+    private async resumeQuietly(): Promise<void> {
+        try {
+            await this.miDebugger.sendCommand('exec-continue');
+        } catch {
+            // Reported by the caller's next monitor command
         }
     }
 
@@ -449,12 +661,14 @@ export class GDBDebugSession extends DebugSession {
     }
 
     /** Handles DAP disconnect. */
-    protected disconnectRequest(response: any, args: any): void {
+    protected async disconnectRequest(response: any, args: any): Promise<void> {
+        // Answer only once GDB and its OpenOCD are gone (or were killed), so the
+        // client does not tear the adapter down while they still run.
         if (this.miDebugger) {
-            if (this.attached) {
-                this.miDebugger.detach();
-            } else {
-                this.miDebugger.stop(true);
+            try {
+                await (this.attached ? this.miDebugger.detach() : this.miDebugger.stop(true));
+            } catch (err) {
+                this.handleMsg('stderr', `Stopping the debugger failed: ${err}\n`);
             }
         }
         this.sendResponse(response);
@@ -463,7 +677,7 @@ export class GDBDebugSession extends DebugSession {
     /** Handles DAP terminate. */
     protected terminateRequest(response: any, args: any): void {
         if (this.miDebugger) {
-            this.miDebugger.stop();
+            void this.miDebugger.stop();
         }
         this.sendResponse(response);
     }
@@ -471,11 +685,24 @@ export class GDBDebugSession extends DebugSession {
     /** Handles DAP restart. */
     protected restartRequest(response: any, args: any): void {
         const doRestart = () => {
+            // pio_restart_target resets and halts the target, and normally
+            // continues to the init break. GDB then reports the run and the
+            // real stop itself; only a restart that leaves the target halted
+            // needs a stop reported here.
+            let resumed = false;
+            const onRunning = () => {
+                resumed = true;
+            };
+            this.miDebugger.on('running', onRunning);
             this.miDebugger
                 .restart(['interpreter-exec console "pio_restart_target"'])
                 .then(
                     (result) => {
+                        this.miDebugger.off('running', onRunning);
                         this.sendResponse(response);
+                        if (resumed) {
+                            return;
+                        }
                         setTimeout(() => {
                             this.stopped = true;
                             this.stoppedReason = 'restart';
@@ -484,6 +711,7 @@ export class GDBDebugSession extends DebugSession {
                         }, 50);
                     },
                     (err) => {
+                        this.miDebugger.off('running', onRunning);
                         this.sendErrorResponse(response, 6, `Could not restart: ${err}`);
                     }
                 );
@@ -518,12 +746,16 @@ export class GDBDebugSession extends DebugSession {
         this.stopped = false;
         this.frameIdMap.clear();
         this.nextFrameId = 256;
+        if (this.quietRunStateChanges > 0) {
+            return;
+        }
         this.sendEvent(new ContinuedEvent(this.currentThreadId, true));
         this.sendEvent(new CustomContinuedEvent(this.currentThreadId, true));
     }
 
     /** Emits stopped events for breakpoints. */
     private handleBreakpoint(info: any): void {
+        this.noteRealStop();
         const threadId = parseInt(info.record('thread-id') || this.currentThreadId, 10);
         this.stopped = true;
         this.stoppedReason = 'breakpoint';
@@ -533,6 +765,7 @@ export class GDBDebugSession extends DebugSession {
 
     /** Emits stopped events for watchpoint hits. */
     private handleWatchpoint(info: any): void {
+        this.noteRealStop();
         const threadId = parseInt(info.record('thread-id') || this.currentThreadId, 10);
         this.stopped = true;
         this.stoppedReason = 'data breakpoint';
@@ -542,6 +775,7 @@ export class GDBDebugSession extends DebugSession {
 
     /** Emits stopped events for step end. */
     private handleBreak(info: any): void {
+        this.noteRealStop();
         this.stopped = true;
         this.stoppedReason = 'step';
         this.sendEvent(new StoppedEvent('step', this.currentThreadId, true));
@@ -555,10 +789,15 @@ export class GDBDebugSession extends DebugSession {
         this.stopped = true;
 
         if (signalName === 'SIGINT' || signalName === 'SIGSTOP') {
+            if (this.quietRunStateChanges > 0) {
+                // A halt made for a trace command
+                return;
+            }
             this.stoppedReason = 'user request';
             this.sendEvent(new StoppedEvent('user request', threadId, true));
             this.sendEvent(new CustomStopEvent('user request', threadId));
         } else {
+            this.noteRealStop();
             const signalText = info.record('signal-meaning') || signalName || 'signal';
             this.stoppedReason = 'exception';
             this.sendEvent(new StoppedEvent('exception', threadId, true, signalText));
@@ -582,17 +821,60 @@ export class GDBDebugSession extends DebugSession {
         this.sendEvent(new ThreadEvent('selected', info.threadId));
     }
 
+    private noteRealStop(): void {
+        if (this.quietRunStateChanges > 0) {
+            this.realStopWhileQuiet = true;
+        }
+    }
+
     /** Handles unexpected stop. */
     private stopEvent(info: any): void {
         if (!this.started) {
             this.crashed = true;
         }
-        if (!this.quit) {
-            this.stopped = true;
-            this.stoppedReason = 'exception';
-            this.sendEvent(new StoppedEvent('exception', this.currentThreadId, true));
-            this.sendEvent(new CustomStopEvent('exception', this.currentThreadId));
+        if (this.quit) {
+            return;
         }
+        this.noteRealStop();
+        this.stopped = true;
+        this.stoppedReason = 'exception';
+        if (!this.initCompleted) {
+            // The target halts while PlatformIO's init script connects and resets it.
+            // That is no exception: the start stop reports it once init completes.
+            return;
+        }
+        void this.resolveStopThreadId(info).then((threadId) => {
+            this.sendEvent(new StoppedEvent('exception', threadId, true));
+            this.sendEvent(new CustomStopEvent('exception', threadId));
+        });
+    }
+
+    /**
+     * Thread for a stop event: the stop record's thread, else the current one.
+     * Before GDB has reported any thread the current id is still 0, which no
+     * thread has, so ask GDB for its current (or first) thread.
+     */
+    private async resolveStopThreadId(info?: any): Promise<number> {
+        const fromRecord = info ? parseInt(info.record('thread-id'), 10) : NaN;
+        if (fromRecord > 0) {
+            this.currentThreadId = fromRecord;
+            return fromRecord;
+        }
+        if (this.currentThreadId > 0) {
+            return this.currentThreadId;
+        }
+        try {
+            const result = await this.miDebugger.sendCommand('thread-list-ids');
+            const current = parseInt(result.result('current-thread-id'), 10);
+            const ids = (result.result('thread-ids') || []).map((t: any) => parseInt(t[1], 10));
+            const id = current > 0 ? current : ids[0];
+            if (id > 0) {
+                this.currentThreadId = id;
+            }
+        } catch {
+            // Keep the previous id
+        }
+        return this.currentThreadId;
     }
 
     private async refreshRTOSThreads(gdbThreadIds: number[]): Promise<void> {
@@ -662,13 +944,19 @@ export class GDBDebugSession extends DebugSession {
 
     /** Handles function breakpoints. */
     protected setFunctionBreakPointsRequest(response: any, args: any): void {
-        if (!args.breakpoints || !args.breakpoints.length) {
-            return;
-        }
+        // Each request carries the full set: an empty list removes them all.
+        const requested: any[] = args.breakpoints || [];
 
         const setBreakpoints = async (shouldContinue: boolean) => {
+            try {
+                await this.miDebugger.removeBreakpoints(this.functionBreakpointNumbers);
+            } catch (err) {
+                this.handleMsg('stderr', `Failed to remove function breakpoints: ${err}\n`);
+            }
+            this.functionBreakpointNumbers = [];
+
             const promises: Promise<any>[] = [];
-            args.breakpoints.forEach((bp: any) => {
+            requested.forEach((bp: any) => {
                 promises.push(
                     this.miDebugger.addBreakPoint({
                         raw: bp.name,
@@ -682,8 +970,9 @@ export class GDBDebugSession extends DebugSession {
                 const results = await Promise.all(promises);
                 const breakpoints: any[] = [];
                 // Preserve 1:1 ordering with original breakpoint requests
-                results.forEach((result, index) => {
+                results.forEach((result) => {
                     if (result !== null) {
+                        this.functionBreakpointNumbers.push(result.number);
                         breakpoints.push({ 
                             line: result.line,
                             id: result.number,

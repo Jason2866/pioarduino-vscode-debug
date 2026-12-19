@@ -8,7 +8,8 @@
         "strict": false,
         "rootDir": "src",
         "skipLibCheck": true,
-        "esModuleInterop": true
+        "esModuleInterop": true,
+        "types": ["node"]
     },
-    "exclude": ["node_modules", "dist", "dist_org", ".vscode-test", "__tests__", "__mocks__", "coverage"]
+    "exclude": ["node_modules", "dist", "dist_org", ".vscode-test", "__tests__", "__mocks__", "coverage", "hw-test"]
 }
