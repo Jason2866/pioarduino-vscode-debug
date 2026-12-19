@@ -3,7 +3,8 @@ import * as os from 'os';
 import * as path from 'path';
 import { PersistentAddr2line } from '../../src/trace/addr2lineResolver';
 
-describe('PersistentAddr2line', () => {
+// The fake addr2line is a /bin/sh script, which Windows cannot run.
+(process.platform === 'win32' ? describe.skip : describe)('PersistentAddr2line', () => {
     let tempDir: string;
     let fakeAddr2line: string;
 

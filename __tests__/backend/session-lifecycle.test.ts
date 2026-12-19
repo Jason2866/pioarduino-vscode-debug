@@ -240,11 +240,20 @@ describe('MI2 process shutdown', () => {
             }
         });
 
+    // POSIX kills with SIGKILL; on Windows taskkill /F ends the process with an exit code.
+    const expectKilled = (proc: childProcess.ChildProcess) => {
+        if (process.platform === 'win32') {
+            expect(proc.exitCode).not.toBeNull();
+        } else {
+            expect(proc.signalCode).toBe('SIGKILL');
+        }
+    };
+
     test('killProcessTree never throws, also for a child without its own process group', async () => {
         const proc = childProcess.spawn('sleep', ['30']);
         expect(() => killProcessTree(proc)).not.toThrow();
         await exitOf(proc);
-        expect(proc.signalCode).toBe('SIGKILL');
+        expectKilled(proc);
     });
 
     test('stop(true) kills the process group when GDB does not exit, without throwing', async () => {
@@ -255,7 +264,7 @@ describe('MI2 process shutdown', () => {
         try {
             await mi.stop(true);
             await exitOf(mi.process);
-            expect(mi.process.signalCode).toBe('SIGKILL');
+            expectKilled(mi.process);
         } finally {
             (MI2 as any).EXIT_TIMEOUT_MS = timeout;
         }
