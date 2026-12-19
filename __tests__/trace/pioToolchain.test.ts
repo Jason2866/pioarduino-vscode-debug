@@ -234,4 +234,15 @@ describe('pioToolchain trace context', () => {
 
         expect(findRomElf(packagesDir, 'esp32c6')).toBe(path.join(romDir, 'esp32c6_rev2_rom.elf'));
     });
+
+    test('findRomElf does not match a chip whose name extends the requested one', () => {
+        const romDir = path.join(packagesDir, 'tool-esp-rom-elfs');
+        fs.mkdirSync(romDir, { recursive: true });
+        fs.writeFileSync(path.join(romDir, 'esp32c61_rev100_rom.elf'), '');
+        fs.writeFileSync(path.join(romDir, 'esp32c61.elf'), '');
+        expect(findRomElf(packagesDir, 'esp32c6')).toBeUndefined();
+        expect(findRomElf(packagesDir, 'esp32c61')).toBe(path.join(romDir, 'esp32c61_rev100_rom.elf'));
+        fs.writeFileSync(path.join(romDir, 'esp32c6_rom.elf'), '');
+        expect(findRomElf(packagesDir, 'esp32c6')).toBe(path.join(romDir, 'esp32c6_rom.elf'));
+    });
 });

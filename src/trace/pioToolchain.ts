@@ -175,12 +175,14 @@ export function findRomElf(packagesDir: string, chipName: string): string | unde
     try {
         const entries = fs.readdirSync(romElfsDir);
         // Patterns are in priority order: the first group with any match wins,
-        // so a loose fallback cannot displace an exact `_revN` file.
+        // so a loose fallback cannot displace an exact `_revN` file. The chip
+        // name must end at `_` or `.elf`, so esp32c6 cannot match esp32c61 files.
+        const chip = chipName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
         const patterns = [
-            new RegExp(`^${chipName}_rev\\d+_rom\\.elf$`),
-            new RegExp(`^${chipName}_rev\\d+\\.elf$`),
-            new RegExp(`^${chipName}.*_rom\\.elf$`),
-            new RegExp(`^${chipName}.*\\.elf$`),
+            new RegExp(`^${chip}_rev\\d+_rom\\.elf$`),
+            new RegExp(`^${chip}_rev\\d+\\.elf$`),
+            new RegExp(`^${chip}(?:_.*)?_rom\\.elf$`),
+            new RegExp(`^${chip}(?:_.*)?\\.elf$`),
         ];
 
         for (const pattern of patterns) {
