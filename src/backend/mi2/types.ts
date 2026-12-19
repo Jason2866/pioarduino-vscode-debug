@@ -66,6 +66,8 @@ export class VariableObject {
 export class MIError {
     public readonly message: string;
     public readonly source: string;
+    /** Console output captured while the command ran, when the caller asked for it. */
+    public consoleOutput?: string;
 
     constructor(message: string, source: string) {
         Object.defineProperty(this, 'name', {

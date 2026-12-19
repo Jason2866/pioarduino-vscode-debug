@@ -13,3 +13,5 @@ export class TraceError extends Error {
 export class AbiError extends TraceError {}
 export class ContainerError extends TraceError {}
 export class RingError extends TraceError {}
+/** The caller cancelled a long-running command. */
+export class TraceCancelled extends TraceError {}

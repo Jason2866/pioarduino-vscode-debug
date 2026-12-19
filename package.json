@@ -226,6 +226,12 @@
           "minimum": 0,
           "description": "Stream capture only: bank poll period in milliseconds, sent as `-poll` to OpenOCD trace start. 0 uses the OpenOCD default (10 ms)."
         },
+        "platformio-debug.trace.maxStreamBytes": {
+          "type": "integer",
+          "default": 262144,
+          "minimum": 0,
+          "description": "Stream captures: decode at most this many bytes of each core, keeping the newest banks so the trace still ends at the stop or fault. Each byte takes roughly 500 bytes of memory to analyze. 0 decodes the whole capture."
+        },
         "platformio-debug.trace.historyJson": {
           "type": "boolean",
           "default": false,

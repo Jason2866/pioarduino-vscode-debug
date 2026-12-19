@@ -8,7 +8,8 @@ import { UNRESOLVED_FILE } from '../trace/analysis/stats';
 import { TraceCaptureAnalysis, TraceCoreAnalysis } from '../trace/commands';
 import { decodeAt } from '../trace/decoder/semantics';
 import { InsnClass, TraceEvent } from '../trace/ir/events';
-import { epochBoundaryCount, insnDisplayText, streamStatus, trapCauseLabel } from './trace_format';
+import { epochBoundaryCount, formatBytes, insnDisplayText, streamStatus, trapCauseLabel } from './trace_format';
+import { TraceCaptureNote } from '../trace/ir/capture_note';
 
 export type TraceExportKind = 'decode' | 'stats' | 'historyJson' | 'historyText' | 'folded' | 'speedscope' | 'origin';
 
@@ -287,6 +288,15 @@ export function buildFlameTree(stacks: ReadonlyMap<string, number>): FlameNode {
 }
 
 /** WebviewPanel inspector for ESP32 RISC-V trace captures with clickable source links. */
+/** Stream status for the webview, with the skipped byte count already formatted. */
+function streamPayload(note: TraceCaptureNote) {
+    const s = streamStatus(note);
+    if (s === undefined) {
+        return undefined;
+    }
+    return { ...s, skipped: s.skipped ? { ...s.skipped, bytesText: formatBytes(s.skipped.bytes) } : undefined };
+}
+
 export class TraceWebviewPanel {
     private panel: vscode.WebviewPanel | undefined;
     private analysis: TraceCaptureAnalysis | undefined;
@@ -475,7 +485,7 @@ export class TraceWebviewPanel {
             coreId: core.coreId,
             diag: core.diag,
             epochBoundaries: epochBoundaryCount(core.diag),
-            stream: streamStatus(core.note),
+            stream: streamPayload(core.note),
             note: {
                 chip: core.note.chip,
                 elfShaStatus: core.note.elf_sha_status,
@@ -693,7 +703,8 @@ function renderOverview(c) {
   const streamHtml = s
     ? '<div class="status' + (s.problem ? ' problem' : '') + '"><b>Stream capture:</b> ended with <b>' + esc(s.end) + '</b>' +
       (s.state !== undefined ? ' · core state ' + esc(s.state) + ' · error ' + esc(s.error) : '') +
-      (s.problem ? ' · the end of the trace may be missing' : '') + '</div>'
+      (s.problem ? ' · the end of the trace may be missing' : '') + '</div>' +
+      (s.skipped ? '<div class="status"><b>Only the end of the stream is decoded:</b> ' + s.skipped.banks + ' earlier banks (' + esc(s.skipped.bytesText) + ') were skipped. Set <code>platformio-debug.trace.maxStreamBytes</code> higher, or to 0, to decode more.</div>' : '')
     : '';
   const lostGaps = d.gaps - c.epochBoundaries;
   const n = c.note;

@@ -281,7 +281,10 @@ export class GDBDebugSession extends DebugSession {
         let monitorCmd: string;
         switch (command) {
             case 'trace-probe':
-                monitorCmd = 'esp riscv_trace';
+                // A bare command group fails in OpenOCD (it prints usage and
+                // returns an error), while `help` succeeds either way and lists
+                // the subcommands only when they exist.
+                monitorCmd = 'help esp riscv_trace';
                 break;
             case 'trace-status':
                 monitorCmd = 'esp riscv_trace info';
@@ -338,8 +341,12 @@ export class GDBDebugSession extends DebugSession {
                 this.sendResponse(response);
             },
             (err) => {
-                response.body = { command, error: err && err.toString ? err.toString() : String(err) };
-                this.sendErrorResponse(response, 115, `Trace command failed: ${monitorCmd}`);
+                // OpenOCD prints why a command failed on the console; GDB itself
+                // only reports a generic Rcmd error.
+                const output = typeof err?.consoleOutput === 'string' ? err.consoleOutput.trim() : '';
+                response.body = { command, error: err && err.toString ? err.toString() : String(err), output };
+                const reason = output ? `: ${output.split(/\r?\n/).filter((l: string) => l.trim()).slice(-3).join(' ')}` : '';
+                this.sendErrorResponse(response, 115, `Trace command failed: ${monitorCmd}${reason}`);
             }
         );
     }

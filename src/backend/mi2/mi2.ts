@@ -633,7 +633,11 @@ export class MI2 extends EventEmitter {
                         this.log('stderr', `WARNING: Error executing command '${command}'`);
                         resolve(result);
                     } else {
-                        reject(new MIError(result.result('msg') || 'Internal error', command));
+                        const error = new MIError(result.result('msg') || 'Internal error', command);
+                        if (captureConsole) {
+                            error.consoleOutput = result.consoleOutput;
+                        }
+                        reject(error);
                     }
                 } else {
                     resolve(result);

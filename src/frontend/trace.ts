@@ -1,6 +1,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
+import { TraceCancelled } from '../trace/errors';
 import { iterCores, openSession } from '../trace/session';
 import {
     CommandOptions,
@@ -25,6 +26,9 @@ function asTraceTargetArch(value: unknown): TraceTargetArch | undefined {
 }
 
 /** Frontend integration for ESP32 RISC-V trace commands. */
+/** Default for `platformio-debug.trace.maxStreamBytes`: the newest 256 KB of each stream core. */
+const DEFAULT_MAX_STREAM_BYTES = 256 * 1024;
+
 export class TraceFrontend {
     private readonly service = new TraceService();
     private readonly treeProvider = new TraceTreeProvider();
@@ -95,6 +99,34 @@ export class TraceFrontend {
 
     private getTraceConfig(): Record<string, any> {
         return vscode.workspace.getConfiguration('platformio-debug').get<Record<string, any>>('trace', {});
+    }
+
+    /** Bytes of each stream core to decode; 0 decodes everything. */
+    private maxStreamBytes(): number {
+        const value = this.getTraceConfig().maxStreamBytes;
+        return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? Math.floor(value) : DEFAULT_MAX_STREAM_BYTES;
+    }
+
+    /**
+     * Run a trace analysis behind a cancellable progress notification. The
+     * analysis returns to the event loop between chunks, so the extension
+     * host stays responsive and Cancel takes effect.
+     */
+    private withAnalysisProgress<T>(
+        title: string,
+        run: (hooks: Pick<CommandOptions, 'onProgress' | 'isCancelled' | 'maxStreamBytes'>) => Promise<T>
+    ): Promise<T> {
+        return Promise.resolve(
+            vscode.window.withProgress(
+                { location: vscode.ProgressLocation.Notification, title, cancellable: true },
+                (progress, token) =>
+                    run({
+                        onProgress: (message) => progress.report({ message }),
+                        isCancelled: () => token.isCancellationRequested,
+                        maxStreamBytes: this.maxStreamBytes(),
+                    })
+            )
+        );
     }
 
     private isEnabled(): boolean {
@@ -186,16 +218,19 @@ export class TraceFrontend {
                     typeof config.core === 'number' && Number.isInteger(config.core) && config.core >= 0
                         ? config.core
                         : undefined;
-                const analysis = await analyzeCapture(uri.fsPath, {
-                    elfPath: options.elfPath,
-                    addr2linePath: options.addr2linePath,
-                    gdbPath: options.gdbPath,
-                    core,
-                    chip: options.chip,
-                    romElfPath: options.romElfPath,
-                    romElfPathHint: options.romElfPathHint,
-                    warn: (message) => channel.appendLine(`Warning: ${message}`),
-                });
+                const analysis = await this.withAnalysisProgress('Analyzing trace capture', (hooks) =>
+                    analyzeCapture(uri.fsPath, {
+                        elfPath: options.elfPath,
+                        addr2linePath: options.addr2linePath,
+                        gdbPath: options.gdbPath,
+                        core,
+                        chip: options.chip,
+                        romElfPath: options.romElfPath,
+                        romElfPathHint: options.romElfPathHint,
+                        warn: (message) => channel.appendLine(`Warning: ${message}`),
+                        ...hooks,
+                    })
+                );
                 if (analysis && gen === this.inspectorGeneration) {
                     this.treeProvider.setCapture(analysis);
                 }
@@ -258,11 +293,12 @@ export class TraceFrontend {
         try {
             const result = await this.traceRequest('trace-probe');
             const output = (result && result.output ? result.output : '').trim();
-            if (output && !/unknown command|invalid command|unrecognized/i.test(output)) {
-                vscode.window.showInformationMessage('OpenOCD riscv_trace commands appear to be available.');
+            // `help esp riscv_trace` lists the subcommands only when OpenOCD has them
+            if (/esp riscv_trace (start|stop|dump|info)\b/.test(output)) {
+                vscode.window.showInformationMessage('OpenOCD supports `esp riscv_trace` capture.');
             } else {
                 vscode.window.showWarningMessage(
-                    'OpenOCD does not recognize `esp riscv_trace`. It needs a build with CONFIG_ESP_RISCV_TRACE_OPENOCD.'
+                    'OpenOCD has no `esp riscv_trace` commands. Capture needs openocd-esp32 v0.12.0-esp32-20261216 or newer.'
                 );
             }
         } catch (error) {
@@ -374,18 +410,33 @@ export class TraceFrontend {
         }
         const channel = this.requireOutputChannel();
         try {
-            await this.traceRequest('trace-stop');
+            let alreadyEnded = false;
+            try {
+                await this.traceRequest('trace-stop');
+            } catch (error) {
+                // OpenOCD ends a capture by itself when -duration elapses, the
+                // target panics or resets; a later stop then has nothing to stop.
+                const message = error instanceof Error ? error.message : String(error);
+                if (!/nothing to stop/i.test(message)) {
+                    throw error;
+                }
+                alreadyEnded = true;
+            }
             this.treeProvider.setCaptureState(undefined);
             const file = this.lastCaptureFile;
             if (file === undefined || !fs.existsSync(file)) {
-                vscode.window.showInformationMessage('Trace capture stopped.');
+                vscode.window.showInformationMessage(
+                    alreadyEnded ? 'The trace capture had already ended in OpenOCD.' : 'Trace capture stopped.'
+                );
                 return;
             }
             if (this.getTraceConfig().autoDecodeOnStop === true) {
                 void this.runTraceAnalysisForFile('decode', file, {}, true);
             }
             const choice = await vscode.window.showInformationMessage(
-                `Trace capture stopped: ${path.basename(file)}`,
+                alreadyEnded
+                    ? `Trace capture had already ended: ${path.basename(file)}`
+                    : `Trace capture stopped: ${path.basename(file)}`,
                 'Open in Inspector'
             );
             if (choice === 'Open in Inspector') {
@@ -532,18 +583,7 @@ export class TraceFrontend {
                 cmdOptions.asJson = true;
             }
 
-            let result: CommandResult;
-            if (kind === 'decode') {
-                result = await decodeCapture(file, cmdOptions);
-            } else if (kind === 'stats') {
-                result = await statsCapture(file, cmdOptions);
-            } else if (kind === 'history') {
-                result = await historyCapture(file, cmdOptions);
-            } else if (kind === 'origin') {
-                result = await originCapture(file, cmdOptions);
-            } else {
-                result = await profileCapture(file, cmdOptions);
-            }
+            const result = await this.runTraceCommand(kind, file, cmdOptions);
 
             if (result.summary !== undefined) {
                 channel.appendLine(result.summary);
@@ -563,6 +603,10 @@ export class TraceFrontend {
                 channel.show(true);
             }
         } catch (error) {
+            if (error instanceof TraceCancelled) {
+                channel.appendLine(`${kind} cancelled.`);
+                return;
+            }
             const message = error instanceof Error ? error.message : String(error);
             channel.appendLine(`${kind} failed: ${message}`);
             channel.show(true);
@@ -606,21 +650,28 @@ export class TraceFrontend {
                     typeof config.core === 'number' && Number.isInteger(config.core) && config.core >= 0
                         ? config.core
                         : undefined;
-                analysis = await analyzeCapture(file, {
-                    elfPath: options.elfPath,
-                    addr2linePath: options.addr2linePath,
-                    gdbPath: options.gdbPath,
-                    core,
-                    chip: options.chip,
-                    romElfPath: options.romElfPath,
-                    romElfPathHint: options.romElfPathHint,
-                    warn: (message) => channel.appendLine(`Warning: ${message}`),
-                });
+                analysis = await this.withAnalysisProgress(`Analyzing ${path.basename(file)}`, (hooks) =>
+                    analyzeCapture(file, {
+                        elfPath: options.elfPath,
+                        addr2linePath: options.addr2linePath,
+                        gdbPath: options.gdbPath,
+                        core,
+                        chip: options.chip,
+                        romElfPath: options.romElfPath,
+                        romElfPathHint: options.romElfPathHint,
+                        warn: (message) => channel.appendLine(`Warning: ${message}`),
+                        ...hooks,
+                    })
+                );
                 if (gen !== this.inspectorGeneration) {
                     return;
                 }
                 this.treeProvider.setCapture(analysis);
             } catch (error) {
+                if (error instanceof TraceCancelled) {
+                    channel.appendLine('Trace analysis cancelled.');
+                    return;
+                }
                 const message = error instanceof Error ? error.message : String(error);
                 channel.appendLine(`openInspector failed: ${message}`);
                 channel.show(true);
@@ -685,6 +736,27 @@ export class TraceFrontend {
         );
     }
 
+    /** Run one trace command behind a cancellable progress notification. */
+    private runTraceCommand(
+        kind: 'decode' | 'stats' | 'history' | 'profile' | 'origin',
+        file: string,
+        cmdOptions: CommandOptions
+    ): Promise<CommandResult> {
+        return this.withAnalysisProgress(`Trace ${kind}: ${path.basename(file)}`, (hooks) => {
+            const options = { ...cmdOptions, ...hooks };
+            if (kind === 'decode') {
+                return decodeCapture(file, options);
+            } else if (kind === 'stats') {
+                return statsCapture(file, options);
+            } else if (kind === 'history') {
+                return historyCapture(file, options);
+            } else if (kind === 'origin') {
+                return originCapture(file, options);
+            }
+            return profileCapture(file, options);
+        });
+    }
+
     private async saveTraceExport(
         kind: 'decode' | 'stats' | 'history' | 'profile' | 'origin',
         capturePath: string,
@@ -713,21 +785,14 @@ export class TraceFrontend {
                 warn: (message) => channel.appendLine(`Warning: ${message}`),
                 ...extra,
             };
-            let result: CommandResult;
-            if (kind === 'decode') {
-                result = await decodeCapture(capturePath, cmdOptions);
-            } else if (kind === 'stats') {
-                result = await statsCapture(capturePath, cmdOptions);
-            } else if (kind === 'history') {
-                result = await historyCapture(capturePath, cmdOptions);
-            } else if (kind === 'origin') {
-                result = await originCapture(capturePath, cmdOptions);
-            } else {
-                result = await profileCapture(capturePath, cmdOptions);
-            }
+            const result = await this.runTraceCommand(kind, capturePath, cmdOptions);
             fs.writeFileSync(uri.fsPath, result.lines.join('\n') + '\n', 'utf-8');
             vscode.window.showInformationMessage(`Saved trace export to ${uri.fsPath}`);
         } catch (error) {
+            if (error instanceof TraceCancelled) {
+                channel.appendLine('Export cancelled.');
+                return;
+            }
             const message = error instanceof Error ? error.message : String(error);
             channel.appendLine(`Export failed: ${message}`);
             vscode.window.showErrorMessage(`Trace export failed: ${message}`);

@@ -119,14 +119,14 @@ describe('adapter.ts — trace-* custom requests', () => {
         jest.clearAllMocks();
     });
 
-    test('trace-probe sends bare `esp riscv_trace` monitor command', () => {
-        session.miDebugger.sendCommand.mockReturnValue(resolveWith('unknown command'));
+    test('trace-probe asks OpenOCD for help on `esp riscv_trace`', () => {
+        session.miDebugger.sendCommand.mockReturnValue(resolveWith(''));
         const response = makeResponse();
 
         session.customRequest('trace-probe', response, {});
 
         expect(session.miDebugger.sendCommand).toHaveBeenCalledWith(
-            'interpreter-exec console "monitor esp riscv_trace"',
+            'interpreter-exec console "monitor help esp riscv_trace"',
             false,
             true
         );
@@ -278,5 +278,22 @@ describe('adapter.ts — trace-* custom requests', () => {
             false,
             true
         );
+    });
+
+    test('a failed trace command reports the OpenOCD output', async () => {
+        const err: any = { message: 'Protocol error with Rcmd', toString: () => 'Protocol error with Rcmd' };
+        err.consoleOutput = 'Nothing to stop: no RISC-V trace capture was started\n';
+        session.miDebugger.sendCommand.mockReturnValue(Promise.reject(err));
+        const response = makeResponse();
+
+        session.customRequest('trace-stop', response, {});
+        await new Promise((r) => setImmediate(r));
+
+        expect(session.sendErrorResponse).toHaveBeenCalledWith(
+            response,
+            115,
+            'Trace command failed: esp riscv_trace stop: Nothing to stop: no RISC-V trace capture was started'
+        );
+        expect(response.body.output).toBe('Nothing to stop: no RISC-V trace capture was started');
     });
 });

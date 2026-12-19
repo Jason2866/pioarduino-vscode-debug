@@ -28,6 +28,12 @@ const createMockThenable = (resolvedValue?: any): Promise<any> => {
     return Promise.resolve(resolvedValue)
 }
 
+export enum ProgressLocation {
+    SourceControl = 1,
+    Window = 10,
+    Notification = 15,
+}
+
 export const window = {
     createOutputChannel: jest.fn().mockReturnValue(mockOutputChannel),
     showErrorMessage: jest.fn().mockImplementation(() => createMockThenable(undefined)),
@@ -38,6 +44,9 @@ export const window = {
     showTextDocument: jest.fn().mockImplementation(() => Promise.resolve(undefined)),
     showQuickPick: jest.fn().mockImplementation(() => Promise.resolve(undefined)),
     showInputBox: jest.fn().mockImplementation(() => Promise.resolve(undefined)),
+    withProgress: jest.fn().mockImplementation((_options: unknown, task: (progress: unknown, token: unknown) => unknown) =>
+        Promise.resolve(task({ report: jest.fn() }, { isCancellationRequested: false, onCancellationRequested: jest.fn() }))
+    ),
     createTreeView: jest.fn().mockImplementation(() => ({
         dispose: jest.fn(),
         onDidExpandElement: jest.fn().mockReturnValue({ dispose: jest.fn() }),
@@ -200,6 +209,7 @@ export class TreeItem {
 // Default export
 export default {
     window,
+    ProgressLocation,
     env,
     Uri,
     commands,

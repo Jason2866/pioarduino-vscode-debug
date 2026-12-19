@@ -4,9 +4,9 @@
 // stats, history and profile commands as plain functions returning output lines.
 
 import { DiagnosticAccumulator, TraceDiagnostic } from './analysis/diagnostics';
-import { buildHistory, History, isFault } from './analysis/history';
+import { buildHistory, History, HistoryBuilder, isFault } from './analysis/history';
 import { FaultWindow, FaultWindowBuilder } from './analysis/origin';
-import { buildProfile, mergeProfiles, Profile } from './analysis/profile';
+import { buildProfile, mergeProfiles, Profile, ProfileAccumulator } from './analysis/profile';
 import { StatsAccumulator, StatsSnapshot, mergeStatsSnapshots } from './analysis/stats';
 import { TraceCaptureNote } from './ir/capture_note';
 import { CodeImage, ElfImage } from './elf/image';
@@ -23,6 +23,7 @@ import { formatFolded, profileToSpeedscope } from './exporters/profile';
 import { TraceEvent, TraceTrap } from './ir/events';
 import { CoreView, Session, UsageError, captureCoreIds, iterCores, openSession } from './session';
 import { RomStatus, resolveRomElf, romElfFileRevision } from './elf/rom';
+import { TraceCancelled } from './errors';
 import * as fs from 'fs';
 import * as path from 'path';
 
@@ -73,6 +74,12 @@ export interface CommandOptions {
     /** Suppress the one-line summary the CLI prints to stderr. */
     quiet?: boolean;
     warn?: (message: string) => void;
+    /** Decode at most this many bytes of each stream core, keeping its newest banks. 0 or unset decodes all. */
+    maxStreamBytes?: number;
+    /** Called between chunks of work with a short description of the current step. */
+    onProgress?: (message: string) => void;
+    /** Polled between chunks of work; returning true stops the command with `TraceCancelled`. */
+    isCancelled?: () => boolean;
 }
 
 export interface CommandResult {
@@ -137,6 +144,7 @@ function prepareCores(capturePath: string, options: CommandOptions): { session: 
         forceElf: options.forceElf,
         requireElf: options.requireElf,
         warn: options.warn,
+        maxStreamBytes: options.maxStreamBytes,
     });
     if (options.requireElf && session.elf === undefined) {
         throw new Error('--elf is required for this command');
@@ -195,8 +203,36 @@ function prepareCores(capturePath: string, options: CommandOptions): { session: 
 }
 
 /** Materialize events, resolve source lines and close the diagnostic for one core. */
+// Events handled between two returns to the event loop, so a large capture
+// does not block the extension host for its whole decode.
+const CHUNK_EVENTS = 20_000;
+
+/** Return to the event loop, then stop if the caller cancelled. */
+async function yieldToCaller(options: CommandOptions): Promise<void> {
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    if (options.isCancelled?.()) {
+        throw new TraceCancelled('trace command cancelled');
+    }
+}
+
+/** Run `each` over `events` in chunks, returning to the event loop between them. */
+async function forEachChunked<T>(items: Iterable<T>, options: CommandOptions, each: (item: T) => void): Promise<void> {
+    let n = 0;
+    for (const item of items) {
+        each(item);
+        if (++n % CHUNK_EVENTS === 0) {
+            await yieldToCaller(options);
+        }
+    }
+}
+
 async function prepareCoreAsync(view: CoreView, options: CommandOptions): Promise<PreparedCore> {
-    const events = [...view.events()];
+    options.onProgress?.(`Decoding core ${view.coreId}`);
+    const events: TraceEvent[] = [];
+    await forEachChunked(view.events(), options, (ev) => {
+        events.push(ev);
+    });
+    options.onProgress?.(`Resolving source lines for core ${view.coreId}`);
     const resolver = await buildResolver(view, events, options);
     const diagAcc = new DiagnosticAccumulator();
     for (const ev of events) {
@@ -533,12 +569,20 @@ export async function analyzeCapture(capturePath: string, options: CommandOption
 
     for (const view of views) {
         const p = await prepareCoreAsync(view, options);
-        const statsAcc = new StatsAccumulator(p.view.session.image, p.resolver);
-        const originBuilder = new FaultWindowBuilder(p.view.session.image);
-        for (const ev of p.events) {
+        options.onProgress?.(`Analyzing core ${p.view.coreId}`);
+        const image = p.view.session.image;
+        const statsAcc = new StatsAccumulator(image, p.resolver);
+        const originBuilder = new FaultWindowBuilder(image);
+        const historyBuilder = new HistoryBuilder(image, new Set());
+        const profileAcc = new ProfileAccumulator(image);
+        await forEachChunked(p.events, options, (ev) => {
             statsAcc.push(ev);
             originBuilder.push(ev);
-        }
+            if (!historyBuilder.done) {
+                historyBuilder.push(ev);
+            }
+            profileAcc.push(ev);
+        });
         cores.push({
             coreId: p.view.coreId,
             note: p.view.note,
@@ -547,8 +591,8 @@ export async function analyzeCapture(capturePath: string, options: CommandOption
             resolver: p.resolver,
             image: p.view.session.image,
             stats: statsAcc.close(),
-            history: buildHistory(p.events, p.view.session.image, { last }),
-            profile: buildProfile(p.events, p.view.session.image),
+            history: historyBuilder.close(last),
+            profile: profileAcc.close(),
             origin: originBuilder.close(),
         });
     }

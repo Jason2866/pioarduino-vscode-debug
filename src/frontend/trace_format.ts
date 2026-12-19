@@ -27,8 +27,21 @@ export interface StreamStatusView {
     error?: string;
     /** The stream did not end cleanly: not `stop`, or the core ended in another state or with an error. */
     problem: boolean;
+    /** Earlier banks left out by `platformio-debug.trace.maxStreamBytes`, undefined when none were. */
+    skipped?: { banks: number; bytes: number };
     /** One-line summary, e.g. `stream end=panic · state=stopped · error=none`. */
     text: string;
+}
+
+/** Byte count as B, KB or MB with one decimal. */
+export function formatBytes(bytes: number): string {
+    if (bytes < 1024) {
+        return `${bytes} B`;
+    }
+    if (bytes < 1024 * 1024) {
+        return `${(bytes / 1024).toFixed(1)} KB`;
+    }
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
 /** Stream end of a version 2 capture, undefined for a snapshot capture. */
@@ -40,6 +53,13 @@ export function streamStatus(note: TraceCaptureNote): StreamStatusView | undefin
     if (note.end_state !== undefined) {
         parts.push(`state=${note.end_state}`, `error=${note.end_error}`);
     }
+    const skipped =
+        note.stream_skipped_epochs !== undefined && note.stream_skipped_epochs > 0
+            ? { banks: note.stream_skipped_epochs, bytes: note.stream_skipped_bytes ?? 0 }
+            : undefined;
+    if (skipped) {
+        parts.push(`${skipped.banks} earlier banks skipped`);
+    }
     const problem =
         note.stream_end !== 'stop' ||
         (note.end_state !== undefined && note.end_state !== 'stopped') ||
@@ -49,6 +69,7 @@ export function streamStatus(note: TraceCaptureNote): StreamStatusView | undefin
         state: note.end_state,
         error: note.end_error,
         problem,
+        skipped,
         text: parts.join(' · '),
     };
 }

@@ -69,4 +69,7 @@ export interface TraceCaptureNote {
     /** RVOC state and error from the TERMINAL entry of this core. */
     end_state?: string;
     end_error?: string;
+    /** Earlier stream banks left out by a size limit, undefined when none were. */
+    stream_skipped_epochs?: number;
+    stream_skipped_bytes?: number;
 }

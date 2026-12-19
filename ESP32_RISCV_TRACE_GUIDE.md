@@ -89,7 +89,7 @@ When an active `platformio-debug` session is running:
 
 1. Run **Trace: Probe OpenOCD Trace Support** to verify whether your `openocd` binary supports `esp riscv_trace`.
 2. Run **Trace: Start Capture** and choose a destination `.esptrace` file (defaults to `.pio/debug-trace/`). The extension sends `esp riscv_trace start <mode> <file> [-duration <ms>] [-cores <mask>] [-poll <ms>]` built from the settings below.
-3. Run or reproduce the issue on your target, then run **Trace: Stop Capture**. Stopping writes the `.esptrace` file, and the notification offers **Open in Inspector**. While a capture runs, the sidebar shows it as recording and offers only **Stop Capture**. With `captureTimeoutMs` set, OpenOCD stops by itself after that time, but you still run **Stop Capture** to write the file.
+3. Run or reproduce the issue on your target, then run **Trace: Stop Capture**. Stopping writes the `.esptrace` file, and the notification offers **Open in Inspector**. While a capture runs, the sidebar shows it as recording and offers only **Stop Capture**. OpenOCD also ends a capture by itself and writes the file when `captureTimeoutMs` elapses, the target panics or the target resets. **Stop Capture** then reports that the capture had already ended, clears the recording state and still offers the file.
 4. **Trace: Dump Capture** is for traces OpenOCD did not start: a capture the application stopped itself, or the buffer after a panic. OpenOCD refuses a dump while its own capture runs.
 5. If `platformio-debug.trace.autoDecodeOnStop` is enabled, the extension automatically decodes the last saved capture file on dump, halt, or session termination. Terminating a debug session does **not** write the file, so stop the capture before ending the session.
 
@@ -122,6 +122,7 @@ All settings live under `platformio-debug.trace.*` in VS Code Settings:
 | `platformio-debug.trace.captureTimeoutMs` | `0` | Capture duration in milliseconds, sent as `-duration` (`0` captures until **Stop Capture**). |
 | `platformio-debug.trace.captureCoreMask` | `null` | Mask of the cores to capture, sent as `-cores` (e.g. `2` for core 1 only). `null` captures every traced core. |
 | `platformio-debug.trace.capturePollMs` | `0` | Stream mode only: bank poll period in milliseconds, sent as `-poll` (`0` uses the OpenOCD default of 10 ms). |
+| `platformio-debug.trace.maxStreamBytes` | `262144` | Stream captures: decode at most this many bytes of each core, keeping the newest banks so the trace still ends at the stop or fault. Analysis needs about 500 bytes of memory per captured byte. `0` decodes the whole capture. |
 | `platformio-debug.trace.autoDecodeOnStop` | `false` | Automatically decode the last capture when a dump finishes, target halts, or debug session terminates. |
 | `platformio-debug.trace.elfPath` | `""` | Firmware ELF override. Empty auto-detects from the active debug session or `.pio/build/<env>/`. |
 | `platformio-debug.trace.chip` | `""` | Chip override (e.g. `esp32c5`, `esp32c6`). Empty auto-detects from the ELF/board. |

@@ -43,9 +43,12 @@ export function* decodeEpochs(
     epochs: ReadonlyArray<readonly [number, LinearizedBuffer | undefined]>,
     profile: DecoderProfile,
     image: CodeImage,
-    addressMode: abi.AddressMode
+    addressMode: abi.AddressMode,
+    startOffset = 0
 ): Generator<TraceEvent, void, undefined> {
-    let offset = 0;
+    // startOffset is where the first epoch sits in the core's stream, so
+    // provenance offsets stay absolute when earlier epochs were left out.
+    let offset = startOffset;
     let started = false;
     for (const [seq, linear] of epochs) {
         if (started) {

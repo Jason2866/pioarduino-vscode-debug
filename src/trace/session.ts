@@ -66,6 +66,9 @@ export interface Session {
     forceElf: boolean;
     romElfPath?: string;
     romElfStatus?: string;
+    /** Decode at most this many bytes of each stream core, keeping its newest banks. */
+    maxStreamBytes?: number;
+    warn?: WarnSink;
 }
 
 export interface SessionOptions {
@@ -74,6 +77,8 @@ export interface SessionOptions {
     forceElf?: boolean;
     requireElf?: boolean;
     warn?: WarnSink;
+    /** Decode at most this many bytes of each stream core, keeping its newest banks. 0 or unset decodes all. */
+    maxStreamBytes?: number;
 }
 
 export interface CoreViewInit {
@@ -117,7 +122,13 @@ export class CoreView {
         if (this.linear !== undefined) {
             return decodeEvents(this.linear, this.profile, this.session.image, this.addressMode);
         }
-        return decodeEpochs(this.epochs, this.profile, this.session.image, this.addressMode);
+        return decodeEpochs(
+            this.epochs,
+            this.profile,
+            this.session.image,
+            this.addressMode,
+            this.note.stream_skipped_bytes ?? 0
+        );
     }
 }
 
@@ -221,6 +232,8 @@ export function openSession(capturePath: string, options: SessionOptions = {}): 
         image,
         resolver: undefined,
         forceElf: options.forceElf ?? false,
+        maxStreamBytes: options.maxStreamBytes,
+        warn,
     };
 }
 
@@ -392,11 +405,21 @@ function snapshotView(session: Session, core: TraceBuffer): CoreView {
 
 /** Prepare a stream core, with no epochs when it wrote none. */
 function streamView(session: Session, core: StreamCore): CoreView {
-    const epochs = (session.cap.epochs ?? []).filter((e) => e.core_id === core.core_id);
+    const all = (session.cap.epochs ?? []).filter((e) => e.core_id === core.core_id);
+    const epochs = newestEpochs(all, session.maxStreamBytes);
     const profile = resolveProfile(session.chip, core.encoder_params);
     checkPacketFormat(session, core.core_id, core.desc.packet_format, profile);
     const size = epochs.reduce((acc, e) => acc + e.raw.length, 0);
     const note = streamNote(session, core.desc, profile, size);
+    if (epochs.length < all.length) {
+        const total = all.reduce((acc, e) => acc + e.raw.length, 0);
+        note.stream_skipped_epochs = all.length - epochs.length;
+        note.stream_skipped_bytes = total - size;
+        session.warn?.(
+            `core ${core.core_id}: decoding the last ${epochs.length} of ${all.length} banks ` +
+                `(${size} of ${total} bytes); ${all.length - epochs.length} earlier banks skipped`
+        );
+    }
     checkSha(session, note);
     const addressMode = checkAddressMode(core.core_id, core.desc.address_mode);
     const linears = epochs.map((e) => {
@@ -404,6 +427,28 @@ function streamView(session: Session, core: StreamCore): CoreView {
         return [e.seq, buf === undefined ? undefined : linearize(buf)] as const;
     });
     return new CoreView({ session, coreId: core.core_id, addressMode, profile, note, epochs: linears });
+}
+
+/**
+ * Keep the newest epochs whose sizes add up to at most `maxBytes`, and always
+ * the last one. Each epoch decodes on its own, so dropping older ones is the
+ * same as a capture that started later.
+ */
+export function newestEpochs<T extends { raw: Uint8Array }>(epochs: readonly T[], maxBytes: number | undefined): readonly T[] {
+    if (maxBytes === undefined || !(maxBytes > 0)) {
+        return epochs;
+    }
+    let used = 0;
+    let start = epochs.length;
+    while (start > 0) {
+        const next = used + epochs[start - 1].raw.length;
+        if (next > maxBytes && start < epochs.length) {
+            break;
+        }
+        used = next;
+        start--;
+    }
+    return start === 0 ? epochs : epochs.slice(start);
 }
 
 function checkPacketFormat(session: Session, coreId: number, packetFormat: number, profile: DecoderProfile): void {

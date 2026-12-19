@@ -237,19 +237,22 @@ describe('TraceFrontend', () => {
 
         test('probeCapture reports available commands', async () => {
             const session = debugSession();
-            session.customRequest.mockResolvedValue({ output: 'esp riscv_trace start loop ...' });
+            session.customRequest.mockResolvedValue({
+                output: 'esp riscv_trace info\nesp riscv_trace start (loop|stream) file [-duration ms]\nesp riscv_trace stop\n',
+            });
             (vscode.debug as any).activeDebugSession = session;
             await invoke('platformio-debug.trace.probeCapture');
             expect(session.customRequest).toHaveBeenCalledWith('trace-probe', {});
-            expect(vscode.window.showInformationMessage).toHaveBeenCalledWith(expect.stringContaining('available'));
+            expect(vscode.window.showInformationMessage).toHaveBeenCalledWith(expect.stringContaining('supports'));
         });
 
         test('probeCapture warns when OpenOCD lacks trace support', async () => {
             const session = debugSession();
-            session.customRequest.mockResolvedValue({ output: 'unknown command' });
+            // `help` on a missing command group prints nothing
+            session.customRequest.mockResolvedValue({ output: '' });
             (vscode.debug as any).activeDebugSession = session;
             await invoke('platformio-debug.trace.probeCapture');
-            expect(vscode.window.showWarningMessage).toHaveBeenCalledWith(expect.stringContaining('CONFIG_ESP_RISCV_TRACE_OPENOCD'));
+            expect(vscode.window.showWarningMessage).toHaveBeenCalledWith(expect.stringContaining('v0.12.0-esp32-20261216'));
         });
 
         test('probeCapture handles request failures', async () => {
@@ -305,6 +308,31 @@ describe('TraceFrontend', () => {
                     'Trace capture stopped: run.esptrace',
                     'Open in Inspector'
                 );
+            } finally {
+                fs.rmSync(tmp, { recursive: true, force: true });
+            }
+        });
+
+        test('stopCapture clears the recording state when OpenOCD already ended the capture', async () => {
+            const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'trace-stop-'));
+            const file = path.join(tmp, 'run.esptrace');
+            try {
+                const session = debugSession();
+                (vscode.debug as any).activeDebugSession = session;
+                (vscode.window.showSaveDialog as jest.Mock).mockResolvedValue({ fsPath: file });
+                traceConfig = { mode: 'loop', captureTimeoutMs: 500 };
+                await invoke('platformio-debug.trace.startCapture');
+                fs.writeFileSync(file, 'ESPT');
+                session.customRequest.mockRejectedValueOnce(
+                    new Error('Trace command failed: esp riscv_trace stop: Nothing to stop: no RISC-V trace capture was started')
+                );
+                await invoke('platformio-debug.trace.stopCapture');
+                expect(vscode.window.showErrorMessage).not.toHaveBeenCalled();
+                expect(vscode.window.showInformationMessage).toHaveBeenCalledWith(
+                    'Trace capture had already ended: run.esptrace',
+                    'Open in Inspector'
+                );
+                expect((frontend as any).treeProvider.getCaptureState()).toBeUndefined();
             } finally {
                 fs.rmSync(tmp, { recursive: true, force: true });
             }
