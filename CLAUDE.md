@@ -112,10 +112,12 @@ This was done on 2026-12-19 with an ESP32-C6 (rev v0.1) on its built-in USB-Seri
    ```sh
    node hw-test/dap_driver.js dist/adapter.js hw-test/c6trace /tmp/hw-run
    SCENARIO=stream node hw-test/dap_driver.js dist/adapter.js hw-test/c6trace /tmp/hw-run-stream
+   SCENARIO=debug node hw-test/dap_driver.js dist/adapter.js hw-test/c6trace /tmp/hw-run-debug
    ```
 
    - The first command runs 44 checks: debugging, then loop, dump, timed, stream and panic captures.
    - The second runs the stream stop scenarios and a panic during a loop capture.
+   - The third runs 32 debugger checks: source-line, conditional and hit-count breakpoints, a watchpoint, step into and out, scopes, setting a variable, memory read and write, registers, and disassembly by name and by address.
    - Each session's DAP and OpenOCD log is in `<out dir>/dap-<tag>.log`.
 6. **Compare the captures with upstream.** This uses the upstream virtual environment from *Testing without hardware*.
 
@@ -139,5 +141,8 @@ This was done on 2026-12-19 with an ESP32-C6 (rev v0.1) on its built-in USB-Seri
 - **Throughput:** with the test workload, stream captures grew by about 37 banks of 4 KiB per second, about 150 KB/s over USB-Serial-JTAG. OpenOCD's manual gives about 110 KiB/s as the USB-JTAG limit and recommends a 100 Hz FreeRTOS tick; the test firmware uses 100 Hz.
 - **OpenOCD ending a capture:** OpenOCD ends a capture by itself on `-duration`, a panic or a reset. A later `stop` then reports *"Nothing to stop"*, which the frontend treats as already ended.
 - **Panic:** with `CONFIG_ESP_DEBUG_OCDAWARE` the panic handler halts in `panic_abort`; `stop` then writes the capture up to the fault. The test firmware panics when `g_trigger_panic` is set to 1 from the debugger.
+- **Disassembly shows `.word`:** the platform loads the chip's ROM ELF into GDB. The C6, H2 and P4 ROM ELFs place `.eh_frame` and `.eh_frame_hdr` as loaded sections at the start of the app's flash code (`0x42000000` on C6 and H2, `0x40000000` on P4). GDB then disassembles app code there as `.word`. The platform fix loads a copy without those sections ([platform-espressif32#261](https://github.com/Jason2866/platform-espressif32/pull/261)). Without it, the debug scenario's `disassemble leaf_mix` check fails.
+- **Hit counts:** a hit count of `X` becomes GDB's `-t -i X`: the breakpoint ignores X hits, stops once on hit X+1 and is then deleted.
+- **Static functions:** disassembly by function name needs the file for `static` functions, as the extension sends it from `load-function-symbols`.
 - **Noise in the log:** OpenOCD logs *"Not running when halt was requested, stopping GDB"* while GDB switches FreeRTOS threads.
 - **Console:** the C6 test firmware prints on UART0 and, as a second console, on USB-Serial-JTAG. Its output doesn't reach the debug adapter, because OpenOCD owns the JTAG side of that USB port.
