@@ -4,6 +4,20 @@ All notable changes to this project will be documented in this file.
 
 ---
 
+## [1.3.3] - 2026-12-19
+
+### Testing
+
+- **More chips tested with OpenOCD v0.12.0-esp32-20261216 and ESP-IDF 6.2:** debugging passed all hardware checks on an ESP32-S3 (dual-core Xtensa) and an ESP32-S31 (dual-core RISC-V). On the S31, trace capture on both cores also passed, and its 13 captures decoded exactly like upstream `esp-riscv-trace` v0.4.0.
+- **Hardware test tools:** the DAP test driver gained a debugger scenario (source, conditional and hit-count breakpoints, a watchpoint, step into, variables, memory, registers and disassembly), runs on Xtensa chips, and exits with status 1 when a check fails. A test project for the ESP32-S3 was added. None of this is in the extension package.
+
+### Known issues
+
+- **Breakpoints in the first session after flashing a different app:** if the board held no app, or a different one, when the session started, breakpoints in flash code may not trigger in that session. GDB reads the flash layout when it connects, before PlatformIO flashes the new app. Start the session again, or upload the app before debugging.
+- **Disassembly shows `.word` on ESP32-C6, ESP32-H2 and ESP32-P4:** the chip's ROM ELF overlaps the start of the app's flash code. A platform update fixes this ([platform-espressif32#261](https://github.com/Jason2866/platform-espressif32/pull/261)); the same update loads ROM symbols for the ESP32-S31 and ESP32-C61.
+
+---
+
 ## [1.3.2] - 2026-12-19
 
 ### Fixed
