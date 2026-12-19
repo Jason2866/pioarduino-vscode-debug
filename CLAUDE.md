@@ -55,7 +55,7 @@ Notes for AI agents and maintainers working on this repository.
 - [src/frontend/trace.ts](src/frontend/trace.ts): trace commands, capture state, settings (`platformio-debug.trace.*`).
 - [src/trace/](src/trace/): `containers/` (file formats), `decoder/` (packet framing, PC reconstruction), `analysis/` (stats, history, profile, fault origin), `exporters/`, `elf/` (ELF, ROM ELF layering, `addr2line`), `commands.ts` (CLI-equivalent commands), `pioToolchain.ts` (finds the toolchain and ROM ELFs).
 - [__mocks__/vscode.ts](__mocks__/vscode.ts): the VS Code API mock for tests.
-- [hw-test/](hw-test/): hardware test firmware, DAP driver and parity scripts. Not part of `npm test` and not in the npm package.
+- [hw-test/](hw-test/): hardware test firmware (`c6trace/` for ESP32-C6 with trace, `s3debug/` for ESP32-S3 without trace), DAP driver and parity scripts. Not part of `npm test` and not in the npm package.
 
 ## Testing without hardware
 
@@ -74,9 +74,11 @@ Notes for AI agents and maintainers working on this repository.
 
 This was done on 2026-12-19 with an ESP32-C6 (rev v0.1) on its built-in USB-Serial-JTAG. It covered launch, breakpoints, stepping, pause, restart, stop and relaunch, then loop, dump, timed, stream and panic captures. The 13 captures from the board matched upstream byte for byte in all 156 command runs.
 
+The same day, the debugger checks ran on an ESP32-S3 (rev v0.1, dual-core Xtensa) with the same OpenOCD and ESP-IDF 6.2: 28 checks in the default run and 32 in the debug scenario, all passing. Trace capture exists only on RISC-V, so the S3 run has no trace part.
+
 ### Requirements
 
-- **Board:** a RISC-V ESP32 with trace support. The steps below use an ESP32-C6 on USB.
+- **Board:** a RISC-V ESP32 with trace support. The steps below use an ESP32-C6 on USB. For the debugger alone, any ESP32 works; [hw-test/s3debug/](hw-test/s3debug/) is the project for an ESP32-S3.
 - **OpenOCD:** `openocd-esp32` **v0.12.0-esp32-20261216** or newer, the first release with `esp riscv_trace`.
 - **Firmware:** ESP-IDF with the `esp_riscv_trace` component and trace descriptor **ABI 2**. Only ESP-IDF `master` (2026-12-14 or later) has ABI 2. ESP-IDF 6.2.0 has ABI 1, which this OpenOCD refuses with *"has ABI 1, OpenOCD supports ABI 2. The application needs a newer ESP-IDF."*
 - **Platform:** [hw-test/c6trace/platformio.ini](hw-test/c6trace/platformio.ini) uses `https://github.com/Jason2866/platform-espressif32.git#IDF62`, which brings ESP-IDF 6.2.0, the GCC 16.1 RISC-V toolchain, OpenOCD 20261216 and the ROM ELFs.
@@ -119,6 +121,14 @@ This was done on 2026-12-19 with an ESP32-C6 (rev v0.1) on its built-in USB-Seri
    - The second runs the stream stop scenarios and a panic during a loop capture.
    - The third runs 32 debugger checks: source-line, conditional and hit-count breakpoints, a watchpoint, step into and out, scopes, setting a variable, memory read and write, registers, and disassembly by name and by address.
    - Each session's DAP and OpenOCD log is in `<out dir>/dap-<tag>.log`.
+   - **On an Xtensa chip** such as the ESP32-S3, build [hw-test/s3debug/](hw-test/s3debug/) instead (`pio run -e s3`, no trace component needed) and pass its environment:
+
+     ```sh
+     HW_ENV=s3 node hw-test/dap_driver.js dist/adapter.js hw-test/s3debug /tmp/hw-run-s3
+     HW_ENV=s3 SCENARIO=debug node hw-test/dap_driver.js dist/adapter.js hw-test/s3debug /tmp/hw-run-s3-debug
+     ```
+
+     The driver reads the architecture from the ELF and picks the toolchain, register names (`pc`, `a1`, `a0`) and return instructions to match; `HW_TOOLCHAIN` overrides the toolchain folder. On Xtensa, session B only checks the immediate relaunch, because `esp riscv_trace` exists only on RISC-V. `SCENARIO=stream` needs a RISC-V chip.
 6. **Compare the captures with upstream.** This uses the upstream virtual environment from *Testing without hardware*.
 
    ```sh
@@ -142,7 +152,8 @@ This was done on 2026-12-19 with an ESP32-C6 (rev v0.1) on its built-in USB-Seri
 - **OpenOCD ending a capture:** OpenOCD ends a capture by itself on `-duration`, a panic or a reset. A later `stop` then reports *"Nothing to stop"*, which the frontend treats as already ended.
 - **Panic:** with `CONFIG_ESP_DEBUG_OCDAWARE` the panic handler halts in `panic_abort`; `stop` then writes the capture up to the fault. The test firmware panics when `g_trigger_panic` is set to 1 from the debugger.
 - **Disassembly shows `.word`:** the platform loads the chip's ROM ELF into GDB. The C6, H2 and P4 ROM ELFs place `.eh_frame` and `.eh_frame_hdr` as loaded sections at the start of the app's flash code (`0x42000000` on C6 and H2, `0x40000000` on P4). GDB then disassembles app code there as `.word`. The platform fix loads a copy without those sections ([platform-espressif32#261](https://github.com/Jason2866/platform-espressif32/pull/261)). Without it, the debug scenario's `disassemble leaf_mix` check fails.
-- **Hit counts:** a hit count of `X` becomes GDB's `-t -i X`: the breakpoint ignores X hits, stops once on hit X+1 and is then deleted.
+- **Hit counts:** a positive hit count `X` becomes GDB's `-t -i X`: the breakpoint ignores X hits, stops once on hit X+1 and is then deleted. A count of `0` adds neither flag, so it is a normal breakpoint. `>X` becomes `-i X`: it ignores X hits and then stops on every hit.
 - **Static functions:** disassembly by function name needs the file for `static` functions, as the extension sends it from `load-function-symbols`.
 - **Noise in the log:** OpenOCD logs *"Not running when halt was requested, stopping GDB"* while GDB switches FreeRTOS threads.
+- **`esp_symbols table size (54) is bigger than expected (16)`:** seen once on the S3, in the first session after flashing. OpenOCD read FreeRTOS's debug table from RAM that still held the previous firmware's data, before startup had set it up. The real table has 16 entries; OpenOCD recovers by itself and the thread list is correct.
 - **Console:** the C6 test firmware prints on UART0 and, as a second console, on USB-Serial-JTAG. Its output doesn't reach the debug adapter, because OpenOCD owns the JTAG side of that USB port.

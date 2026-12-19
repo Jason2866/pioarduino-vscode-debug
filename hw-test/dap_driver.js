@@ -7,9 +7,13 @@
 //   PATH                 must find `platformio` (the adapter spawns `platformio debug`)
 //   PLATFORMIO_CORE_DIR  optional, a separate PlatformIO folder
 //   HW_ENV               PlatformIO environment, default c6
+//   HW_TOOLCHAIN         optional toolchain bin folder; by default the PlatformIO
+//                        toolchain for the ELF's architecture (RISC-V or Xtensa)
 //   SCENARIO=stream      run only the stream stop and panic scenario
 //   SCENARIO=debug       source, conditional and hit-count breakpoints, watchpoint,
 //                        step into, variables, memory, registers, disassembly
+// On Xtensa chips (ESP32, S2, S3) session B only checks the immediate relaunch,
+// because `esp riscv_trace` exists only on RISC-V.
 // Each DAP session is logged to <out dir>/dap-<tag>.log; captures land in <out dir>.
 'use strict';
 const { spawn, execSync } = require('child_process');
@@ -20,10 +24,25 @@ const [adapterJs, projectDir, outDir] = process.argv.slice(2).map((p) => path.re
 const envName = process.env.HW_ENV || 'c6';
 const core = process.env.PLATFORMIO_CORE_DIR || path.join(require('os').homedir(), '.platformio');
 const executable = path.join(projectDir, `.pio/build/${envName}/firmware.elf`);
-const toolchainBinDir = path.join(core, 'packages/toolchain-riscv32-esp/bin');
+if (!fs.existsSync(executable)) {
+    console.error(`No ${executable}: build the project first (pio run -e ${envName}).`);
+    process.exit(2);
+}
+// ELF e_machine: 94 is Xtensa, 243 is RISC-V
+const isXtensa = fs.readFileSync(executable).readUInt16LE(18) === 94;
+const toolchainBinDir =
+    process.env.HW_TOOLCHAIN || path.join(core, `packages/${isXtensa ? 'toolchain-xtensa-esp-elf' : 'toolchain-riscv32-esp'}/bin`);
+// GDB register names for the program counter, stack pointer and return address
+const REGS = isXtensa ? ['pc', 'a1', 'a0'] : ['pc', 'sp', 'ra'];
 fs.mkdirSync(outDir, { recursive: true });
 
 const results = [];
+// Prints the pass count; a failed check makes the process exit with status 1
+function summarize() {
+    const failed = results.filter((x) => !x.ok).length;
+    console.log(`\n${results.length - failed}/${results.length} passed`);
+    if (failed > 0) process.exitCode = 1;
+}
 function check(name, ok, detail = '') {
     results.push({ name, ok: !!ok, detail });
     console.log(`${ok ? 'PASS' : 'FAIL'} ${name}${detail ? ' :: ' + detail : ''}`);
@@ -173,7 +192,7 @@ async function disconnect(s, tag) {
     const ex = await Promise.race([s.exited, sleep(10000).then(() => null)]);
     if (!ex) s.proc.kill();
     await sleep(500);
-    const leftovers = execSync("ps -axo pid,command | grep -E 'openocd|riscv32-esp-elf-gdb|platformio debug' | grep -v grep || true")
+    const leftovers = execSync("ps -axo pid,command | grep -E 'openocd|esp-elf-gdb|esp32[a-z0-9]*-elf-gdb|platformio debug' | grep -v grep || true")
         .toString()
         .trim();
     check(`${tag}: no openocd/gdb/pio left`, leftovers === '', leftovers.replace(/\s+/g, ' ').slice(0, 300));
@@ -236,8 +255,7 @@ async function streamScenario() {
     await sleep(300);
     check('S: panic capture written', r.success && fs.existsSync(panicFile), out(r) + ' ' + fileInfo(panicFile));
     await disconnect(s, 'S');
-    const failed = results.filter((x) => !x.ok).length;
-    console.log(`\n${results.length - failed}/${results.length} passed`);
+    summarize();
 }
 
 async function debugScenario() {
@@ -304,8 +322,13 @@ async function debugScenario() {
     const globalRef = sc.body?.scopes?.find((x) => x.name === 'Global')?.variablesReference;
     vars = await s.request('variables', { variablesReference: globalRef }, 30000);
     check('D: globals list g_sink', (vars.body?.variables ?? []).some((x) => x.name === 'g_sink'), `${(vars.body?.variables ?? []).length} globals` + (vars.message ? ` ${vars.message}` : ''));
+    const nVal = await evalNum('n');
     v = await evalNum('n * 2');
-    check('D: evaluate expression', v.r.success && Number.isFinite(v.n), `n*2=${v.r.body?.result}`);
+    check(
+        'D: evaluate expression',
+        v.r.success && Number.isFinite(nVal.n) && Number.isFinite(v.n) && v.n === 2 * nVal.n,
+        `n=${nVal.r.body?.result} n*2=${v.r.body?.result}`
+    );
 
     // Clear the source breakpoints, run, pause
     r = await s.request('setBreakpoints', { source: { path: mainC }, breakpoints: [] }, 10000);
@@ -341,7 +364,7 @@ async function debugScenario() {
     const regs = await s.request('read-registers', {});
     const pcIndex = Array.isArray(regNames.body) ? regNames.body.indexOf('pc') : -1;
     const pcReg = (regs.body ?? []).find?.((x) => Number(x.number) === pcIndex);
-    check('D: register names include pc, sp, ra', ['pc', 'sp', 'ra'].every((n) => (regNames.body ?? []).includes?.(n)), `${(regNames.body ?? []).length} names`);
+    check(`D: register names include ${REGS.join(', ')}`, REGS.every((n) => (regNames.body ?? []).includes?.(n)), `${(regNames.body ?? []).length} names`);
     check('D: register pc equals frame address', pcReg && Number(pcReg.value) === Number(/0x[0-9a-f]+/i.exec(h.top?.name ?? '')?.[0]), `pc=${pcReg?.value} frame=${h.top?.name}`);
 
     // Disassembly
@@ -351,14 +374,13 @@ async function debugScenario() {
     check('D: function symbols list leaf_mix', !!leaf, leaf ? `file=${leaf.file}` : `${(syms.body?.functionSymbols ?? []).length} symbols`);
     r = await s.request('disassemble', { function: 'leaf_mix', file: leaf?.file });
     const ins = r.body?.instructions ?? [];
-    check('D: disassemble leaf_mix', r.success && ins.length > 2 && ins.some((x) => /\bret\b/.test(x.instruction ?? x.mnemonic ?? JSON.stringify(x))), `${ins.length} instructions` + (r.message ? ` ${r.message}` : ''));
+    check('D: disassemble leaf_mix', r.success && ins.length > 2 && ins.some((x) => /\bretw?(\.n)?\b/.test(x.instruction ?? x.mnemonic ?? JSON.stringify(x))), `${ins.length} instructions` + (r.message ? ` ${r.message}` : ''));
     const branchyAddr = Number(String((await s.request('evaluate', { expression: '(unsigned)&branchy', frameId: h.top?.id, context: 'watch' })).body?.result ?? '').trim());
     r = await s.request('disassemble', { startAddress: branchyAddr });
-    check('D: disassemble by address', r.success && r.body?.name?.includes('branchy'), `${r.body?.name} ${(r.body?.instructions ?? []).length} instructions` + (r.message ? ` ${r.message}` : ''));
+    check('D: disassemble by address', r.success && r.body?.name?.includes('branchy') && (r.body?.instructions ?? []).length > 0, `${r.body?.name} ${(r.body?.instructions ?? []).length} instructions` + (r.message ? ` ${r.message}` : ''));
 
     await disconnect(s, 'D');
-    const failed = results.filter((x) => !x.ok).length;
-    console.log(`\n${results.length - failed}/${results.length} passed`);
+    summarize();
 }
 
 async function main() {
@@ -436,6 +458,13 @@ async function main() {
 
     // ---------- Session B: immediate relaunch, trace capture ----------
     s = await launch('B');
+    if (isXtensa) {
+        f = await topFrame(s);
+        check('B: relaunch stops at app_main', f.frames[0]?.name?.includes('app_main'), `${f.frames[0]?.name}:${f.frames[0]?.line}`);
+        await disconnect(s, 'B');
+        summarize();
+        return;
+    }
 
     const probe = await traceCmd(s, 'trace-probe');
     const probeOut = JSON.stringify(probe.body ?? {}) + s.outputText();
@@ -507,8 +536,7 @@ async function main() {
     await disconnect(s, 'B');
 
     fs.writeFileSync(path.join(outDir, 'results.json'), JSON.stringify(results, null, 1));
-    const failed = results.filter((x) => !x.ok).length;
-    console.log(`\n${results.length - failed}/${results.length} passed`);
+    summarize();
 }
 
 main().catch((e) => {
