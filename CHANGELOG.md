@@ -4,6 +4,21 @@ All notable changes to this project will be documented in this file.
 
 ---
 
+## [1.3.1] - 2026-12-19
+
+### Fixed
+
+- **Trace: Probe OpenOCD Trace Support** no longer reports failure on a working setup. It now asks OpenOCD for help on `esp riscv_trace` and checks the listed subcommands.
+- **Trace: Stop Capture** no longer gets stuck when OpenOCD has already ended the capture (after `captureTimeoutMs`, a panic or a target reset). The recording state is cleared and the written file is offered for opening.
+- Failed trace commands now show OpenOCD's own error message instead of only "Trace command failed".
+- Large stream captures no longer freeze the editor. Analysis runs in chunks behind a progress notification with **Cancel**.
+- History JSON (`Trace: Show History` with `historyJson`) writes `null` for an unknown file and line, matching `esp-riscv-trace`.
+- The ROM ELF lookup no longer picks another chip's ROM file whose name starts with the same chip name (for example `esp32c61` for `esp32c6`).
+
+### Added
+
+- Setting `platformio-debug.trace.maxStreamBytes` (default 256 KB per core): stream captures above it decode only their newest banks, so the trace still ends at the stop or fault. The inspector shows how many earlier banks were skipped. `0` decodes the whole capture.
+
 ## [1.3.0] - 2026-12-19
 
 ### Added
