@@ -73,13 +73,23 @@ export class MI2 extends EventEmitter {
         return new Promise((resolve, reject) => {
             let settled = false;
             const recentLines: string[] = [];
-            const onMsg = (_type: string, message: string) => {
-                for (const line of String(message).split('\n')) {
-                    if (line.trim()) {
-                        recentLines.push(line.trim());
-                    }
+            // Output can arrive in chunks that end mid-line; keep the unfinished
+            // line per stream until its newline arrives.
+            const partial = new Map<string, string>();
+            const keepLine = (line: string) => {
+                if (line.trim()) {
+                    recentLines.push(line.trim());
                 }
+            };
+            const onMsg = (type: string, message: string) => {
+                const parts = ((partial.get(type) ?? '') + String(message)).split('\n');
+                partial.set(type, parts.pop() ?? '');
+                parts.forEach(keepLine);
                 recentLines.splice(0, Math.max(0, recentLines.length - MI2.STARTUP_LINES_KEPT));
+            };
+            const flushPartial = () => {
+                partial.forEach(keepLine);
+                partial.clear();
             };
             const settle = (fn: (value: any) => void) => (value: any) => {
                 if (!settled) {
@@ -112,10 +122,31 @@ export class MI2 extends EventEmitter {
             this.process.stdin.on('error', (err: Error) => {
                 this.log('stderr', `GDB input closed: ${err.message}`);
             });
+            // 'exit' can come before stdout and stderr have delivered their last
+            // output (OpenOCD, under PlatformIO, shares the pipes), so build the
+            // message on 'close', or after a short wait if a pipe stays open.
+            let closeFallback: NodeJS.Timeout | undefined;
+            let exitStatus: { code: number | null; signal: string | null } | undefined;
+            const rejectExited = () => {
+                if (closeFallback) {
+                    clearTimeout(closeFallback);
+                    closeFallback = undefined;
+                }
+                if (!exitStatus || settled) {
+                    return;
+                }
+                this.flushStreams();
+                flushPartial();
+                settle(reject)(new Error(MI2.startupExitMessage(exitStatus.code, exitStatus.signal, recentLines)));
+            };
             this.process.on('exit', ((code: number | null, signal: string | null) => {
                 this.emit('quit');
-                settle(reject)(new Error(MI2.startupExitMessage(code, signal, recentLines)));
+                if (!settled) {
+                    exitStatus = { code, signal };
+                    closeFallback = setTimeout(rejectExited, MI2.STARTUP_CLOSE_WAIT_MS);
+                }
             }).bind(this));
+            this.process.on('close', rejectExited);
             this.process.on('error', ((err: Error) => {
                 this.emit('launcherror', err);
                 settle(reject)(err);
@@ -133,6 +164,21 @@ export class MI2 extends EventEmitter {
 
     /** Output lines kept during startup for the error message when GDB exits. */
     static readonly STARTUP_LINES_KEPT = 40;
+
+    /** How long to wait after GDB exits for its output pipes to close. */
+    static readonly STARTUP_CLOSE_WAIT_MS = 1000;
+
+    /** Logs output still buffered without a trailing newline. */
+    private flushStreams(): void {
+        if (this.buffer.length) {
+            this.logNoNewLine('stdout', this.buffer);
+            this.buffer = '';
+        }
+        if (this.errbuf.length) {
+            this.logNoNewLine('stderr', this.errbuf);
+            this.errbuf = '';
+        }
+    }
 
     /**
      * Message for a GDB process that exited before startup finished: the exit code

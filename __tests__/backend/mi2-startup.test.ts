@@ -39,7 +39,12 @@ afterAll(() => {
     fs.rmSync(scriptDir, { recursive: true, force: true });
 });
 
-describe('MI2.connect', () => {
+// On Windows MI2 starts GDB through the shell, which breaks the unquoted
+// node path (C:\Program Files\...) these tests use; they run on POSIX only.
+const posixDescribe = process.platform === 'win32' ? describe.skip : describe;
+const windowsTest = process.platform === 'win32' ? test : test.skip;
+
+posixDescribe('MI2.connect', () => {
     test('resolves when GDB answers every startup command', async () => {
         const mi = new MI2(process.execPath, [script('gdb.js', FAKE_GDB)]);
         await expect(mi.connect(process.cwd(), ['interpreter-exec console "source .pioinit"'])).resolves.toBe(true);
@@ -72,6 +77,63 @@ describe('MI2.connect', () => {
         const mi = new MI2('/nonexistent/platformio-for-test', []);
         mi.on('launcherror', () => undefined);
         await expect(mi.connect(process.cwd(), [])).rejects.toThrow(/ENOENT/);
+    });
+
+    test('recognises GDB script error split across output chunks', async () => {
+        const expected =
+            'GDB exited during startup (exit code 1): .pioinit:29: Error in sourced command file: | No symbol table is loaded.';
+        const oneChunk = script(
+            'one-chunk.js',
+            "process.stderr.write('OpenOCD: Error: unable to open ftdi device\\n.pioinit:29: Error in sourced command file:\\nNo symbol table is loaded.\\n'); setTimeout(() => process.exit(1), 100);"
+        );
+        const twoChunks = script(
+            'two-chunks.js',
+            "process.stderr.write('OpenOCD: Error: unable to open ftdi device\\n.pioinit:29: Error in sourced comm');" +
+                " setTimeout(() => process.stderr.write('and file:\\nNo symbol table is loaded.\\n'), 50);" +
+                ' setTimeout(() => process.exit(1), 150);'
+        );
+        for (const file of [oneChunk, twoChunks]) {
+            const mi = new MI2(process.execPath, [file]);
+            await expect(mi.connect(process.cwd(), ['interpreter-exec console "source .pioinit"'])).rejects.toThrow(expected);
+        }
+    });
+
+    test('includes output that arrives after GDB exits', async () => {
+        // A child that shares stderr (like OpenOCD under PlatformIO) writes after the parent exited.
+        const late = script(
+            'late.js',
+            "const { spawn } = require('child_process');" +
+                " spawn(process.execPath, ['-e', \"setTimeout(() => process.stderr.write('Error: could not open flash bank\\\\n'), 300)\"], { stdio: ['ignore', 'ignore', 'inherit'] });" +
+                ' process.exit(1);'
+        );
+        const mi = new MI2(process.execPath, [late]);
+        await expect(mi.connect(process.cwd(), ['interpreter-exec console "source .pioinit"'])).rejects.toThrow(
+            'GDB exited during startup (exit code 1): Error: could not open flash bank'
+        );
+    });
+
+    test('does not wait forever for an output pipe that stays open', async () => {
+        const holder = script(
+            'holder.js',
+            "const { spawn } = require('child_process');" +
+                " spawn(process.execPath, ['-e', 'setTimeout(() => {}, 3000)'], { stdio: ['ignore', 'ignore', 'inherit'] });" +
+                " process.stderr.write('.pioinit:12: Error in sourced command file:\\n'); process.exit(1);"
+        );
+        const mi = new MI2(process.execPath, [holder]);
+        const started = Date.now();
+        await expect(mi.connect(process.cwd(), ['interpreter-exec console "source .pioinit"'])).rejects.toThrow(
+            'GDB exited during startup (exit code 1): .pioinit:12: Error in sourced command file:'
+        );
+        expect(Date.now() - started).toBeLessThan(MI2.STARTUP_CLOSE_WAIT_MS + 1500);
+    });
+});
+
+describe('MI2.connect on Windows', () => {
+    windowsTest('rejects when the program cannot be started', async () => {
+        // Through the shell a missing program is a shell exit, not a spawn error.
+        const mi = new MI2('C:\\nonexistent\\platformio-for-test.exe', []);
+        mi.on('launcherror', () => undefined);
+        await expect(mi.connect(process.cwd(), [])).rejects.toThrow(/GDB exited during startup|ENOENT/);
     });
 });
 
