@@ -213,7 +213,7 @@ export class GDBDebugSession extends DebugSession {
                     }
                 },
                 (err) => {
-                    this.sendErrorResponse(response, 103, `Failed to launch GDB: ${err.toString()}`);
+                    this.sendErrorResponse(response, 103, `Failed to launch GDB: ${err?.message ?? String(err)}`);
                 }
             );
     }

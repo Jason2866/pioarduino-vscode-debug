@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file.
 
 ---
 
+## [Unreleased]
+
+### Fixed
+
+- **A failed debugger start no longer leaves the session hanging.** When GDB stopped at an error in PlatformIO's init script and exited, the launch request was never answered and VS Code kept waiting. The launch now fails with GDB's message, such as *"GDB exited during startup (exit code 1): .pioinit:29: Error in sourced command file: …"*.
+
+---
+
 ## [1.3.3] - 2026-12-19
 
 ### Testing

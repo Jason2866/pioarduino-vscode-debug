@@ -49,8 +49,8 @@ export class MI2 extends EventEmitter {
     public debugOutput: boolean;
     private debugReadyFired: boolean = false;
     private debugReadyTimeout: any;
-    private buffer: string;
-    private errbuf: string;
+    private buffer = '';
+    private errbuf = '';
     private consoleHistory: string[] = [];
     // Records evicted from the front of consoleHistory, so a capture cursor
     // taken before eviction still resolves to the right slice.
@@ -64,9 +64,42 @@ export class MI2 extends EventEmitter {
         super();
     }
 
-    /** Spawns GDB and sends startup MI commands. */
+    /**
+     * Spawns GDB and sends startup MI commands. Rejects if a command fails, if the
+     * process can't be started, or if it exits before all commands have answered
+     * (PlatformIO's GDB exits when `.pioinit` fails, without answering `source`).
+     */
     connect(cwd: string, commands: string[]): Promise<boolean> {
         return new Promise((resolve, reject) => {
+            let settled = false;
+            const recentLines: string[] = [];
+            // Output can arrive in chunks that end mid-line; keep the unfinished
+            // line per stream until its newline arrives.
+            const partial = new Map<string, string>();
+            const keepLine = (line: string) => {
+                if (line.trim()) {
+                    recentLines.push(line.trim());
+                }
+            };
+            const onMsg = (type: string, message: string) => {
+                const parts = ((partial.get(type) ?? '') + String(message)).split('\n');
+                partial.set(type, parts.pop() ?? '');
+                parts.forEach(keepLine);
+                recentLines.splice(0, Math.max(0, recentLines.length - MI2.STARTUP_LINES_KEPT));
+            };
+            const flushPartial = () => {
+                partial.forEach(keepLine);
+                partial.clear();
+            };
+            const settle = (fn: (value: any) => void) => (value: any) => {
+                if (!settled) {
+                    settled = true;
+                    this.removeListener('msg', onMsg);
+                    fn(value);
+                }
+            };
+            this.on('msg', onMsg);
+
             const args = [...this.args];
             const env = Object.create(process.env);
             if (process.env.PLATFORMIO_PATH) {
@@ -85,11 +118,38 @@ export class MI2 extends EventEmitter {
 
             this.process.stdout.on('data', this.stdout.bind(this));
             this.process.stderr.on('data', this.stderr.bind(this));
-            this.process.on('exit', (() => {
+            // Writing to a process that has exited fails with EPIPE; the exit is reported below.
+            this.process.stdin.on('error', (err: Error) => {
+                this.log('stderr', `GDB input closed: ${err.message}`);
+            });
+            // 'exit' can come before stdout and stderr have delivered their last
+            // output (OpenOCD, under PlatformIO, shares the pipes), so build the
+            // message on 'close', or after a short wait if a pipe stays open.
+            let closeFallback: NodeJS.Timeout | undefined;
+            let exitStatus: { code: number | null; signal: string | null } | undefined;
+            const rejectExited = () => {
+                if (closeFallback) {
+                    clearTimeout(closeFallback);
+                    closeFallback = undefined;
+                }
+                if (!exitStatus || settled) {
+                    return;
+                }
+                this.flushStreams();
+                flushPartial();
+                settle(reject)(new Error(MI2.startupExitMessage(exitStatus.code, exitStatus.signal, recentLines)));
+            };
+            this.process.on('exit', ((code: number | null, signal: string | null) => {
                 this.emit('quit');
+                if (!settled) {
+                    exitStatus = { code, signal };
+                    closeFallback = setTimeout(rejectExited, MI2.STARTUP_CLOSE_WAIT_MS);
+                }
             }).bind(this));
+            this.process.on('close', rejectExited);
             this.process.on('error', ((err: Error) => {
                 this.emit('launcherror', err);
+                settle(reject)(err);
             }).bind(this));
 
             const initCommands = [
@@ -98,10 +158,46 @@ export class MI2 extends EventEmitter {
                 this.sendCommand('gdb-set mi-async on', true),
                 ...commands.map((cmd) => this.sendCommand(cmd)),
             ];
-            Promise.all(initCommands).then(() => {
-                resolve(true);
-            }, reject);
+            Promise.all(initCommands).then(() => settle(resolve)(true), settle(reject));
         });
+    }
+
+    /** Output lines kept during startup for the error message when GDB exits. */
+    static readonly STARTUP_LINES_KEPT = 40;
+
+    /** How long to wait after GDB exits for its output pipes to close. */
+    static readonly STARTUP_CLOSE_WAIT_MS = 1000;
+
+    /** Logs output still buffered without a trailing newline. */
+    private flushStreams(): void {
+        if (this.buffer.length) {
+            this.logNoNewLine('stdout', this.buffer);
+            this.buffer = '';
+        }
+        if (this.errbuf.length) {
+            this.logNoNewLine('stderr', this.errbuf);
+            this.errbuf = '';
+        }
+    }
+
+    /**
+     * Message for a GDB process that exited before startup finished: the exit code
+     * and GDB's "Error in sourced command file" with the lines after it, otherwise the
+     * error lines printed last, or the last lines if none look like errors.
+     */
+    static startupExitMessage(code: number | null, signal: string | null, lines: string[]): string {
+        const how = signal ? `signal ${signal}` : `exit code ${code}`;
+        // GDB's own script error and the lines after it say most; OpenOCD often
+        // prints many unrelated errors just before it.
+        let scriptError = -1;
+        lines.forEach((l, i) => {
+            if (/Error in sourced command file/i.test(l)) {
+                scriptError = i;
+            }
+        });
+        const errors = lines.filter((l) => /error|fail|not found|no such|unable|cannot|could not/i.test(l));
+        const shown = scriptError >= 0 ? lines.slice(scriptError, scriptError + 3) : (errors.length ? errors : lines).slice(-3);
+        return `GDB exited during startup (${how})` + (shown.length ? `: ${shown.join(' | ')}` : '');
     }
 
     /** Buffers and dispatches stdout lines. */

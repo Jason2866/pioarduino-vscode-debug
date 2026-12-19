@@ -1,0 +1,4 @@
+# Fixtures and goldens are compared byte for byte; never convert line endings.
+__tests__/fixtures/** -text
+# Shell scripts must keep LF to run.
+*.sh text eol=lf
