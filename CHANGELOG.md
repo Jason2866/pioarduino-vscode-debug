@@ -2,11 +2,45 @@
 
 All notable changes to this project will be documented in this file.
 
-## [1.1.5] - 2026-11-28
+---
+
+## [1.3.0] - 2026-12-19
+
+### Added
+
+- **ESP32 RISC-V hardware trace** for ESP32-C5, C6, C61, H2, H21, H4, P4 and S31. It records the instructions the CPU ran, so you can see how the firmware reached a crash or panic.
+  - Decodes `.esptrace` captures and core dumps in the extension itself, with no Python tools needed. Output matches Espressif's `esp-riscv-trace` 0.4.0.
+  - Live capture through OpenOCD (`esp riscv_trace`) in loop mode, which keeps the latest trace in the buffer, or stream mode, which writes the trace to a file while the target runs. Needs `openocd-esp32` v0.12.0-esp32-20261216 or newer (`tool-openocd-esp32` 2.1200.20261216).
+  - New **Trace** sidebar: capture controls, the loaded capture, per-core diagnostics, the fault, and a call history tree.
+  - New **Trace Inspector** panel with Overview, Instructions, Fault Origin, History, Stats and Profile tabs. Includes source links, readable RISC-V disassembly, trap cause names, a "last N instructions before the fault" view, sortable function and basic-block stats, and a zoomable flame graph.
+  - Commands to decode a capture and to show stats, call history, profiles (folded stacks or speedscope) and the fault origin.
+  - Finds the ELF, ROM ELF, toolchain and chip from the PlatformIO project, with a fallback to ESP-IDF builds.
+  - New `platformio-debug.trace.*` settings, including capture mode, duration, core mask and poll interval.
+  - See [ESP32_RISCV_TRACE_GUIDE.md](ESP32_RISCV_TRACE_GUIDE.md) for setup and usage.
+
+### Changed
+
+- Updated dependencies: `pioarduino-node-helpers` 12.8.0, TypeScript 6, webpack 5.114 and webpack-cli 7, Jest 30.5, `js-yaml` 5.
+
+---
+
+## [1.2.1] - 2026-11-28
 
 ### Added
 
 - Register views now show bit-field details for additional RISC-V status, trap, interrupt, vector, and floating-point registers, making their individual values easier to inspect. Existing register fields continue to display as before.
+
+---
+
+## [1.2.0] - 2026-05-01
+
+### Added and refactored
+
+- Enhanced peripheral viewer with SVD file support
+- Improved memory editor with data visualization
+- Big integer support
+- RTOS thread awareness
+- Better error messages and diagnostics
 
 ---
 
