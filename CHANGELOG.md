@@ -4,6 +4,16 @@ All notable changes to this project will be documented in this file.
 
 ---
 
+## [Unreleased]
+
+### Platform
+
+- **The known issues listed for 1.3.3 are fixed in the platform.** Both fixes are in the `IDF62` branch of `platform-espressif32` (`platform = https://github.com/Jason2866/platform-espressif32.git#IDF62`); no extension update is needed.
+  - **Breakpoints in the first session after flashing a different app** now work: GDB reconnects after PlatformIO flashes the app, so it sees the new app's flash layout ([platform-espressif32#262](https://github.com/Jason2866/platform-espressif32/pull/262)).
+  - **Disassembly on ESP32-C6, ESP32-H2 and ESP32-P4** shows instructions instead of `.word`: GDB loads a copy of the ROM ELF without the sections that overlapped the app's flash code. The same change loads ROM symbols for the ESP32-S31 and ESP32-C61 ([platform-espressif32#261](https://github.com/Jason2866/platform-espressif32/pull/261)).
+
+---
+
 ## [1.3.4] - 2026-12-19
 
 ### Fixed
