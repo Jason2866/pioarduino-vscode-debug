@@ -50,6 +50,6 @@ static void worker(void *arg)
 
 void app_main(void)
 {
-    printf("c6trace ready, g_trigger_panic=%p\n", (void *)&g_trigger_panic);
+    printf("debug test firmware ready, g_trigger_panic=%p\n", (void *)&g_trigger_panic);
     xTaskCreate(worker, "worker", 4096, NULL, 5, NULL);
 }
