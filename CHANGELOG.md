@@ -9,6 +9,7 @@ All notable changes to this project will be documented in this file.
 ### Changed
 
 - **The adapter recognises the end of GDB's init script from pioarduino core as well.** pioarduino core now ends `.pioinit` with *"pioarduino: Initialization completed"* instead of *"PlatformIO: Initialization completed"*. The adapter accepts both, so it works with older and newer cores. Install this version before a core with the new message; older versions of the extension don't recognise it.
+- **The output channels are now called "pioarduino Debug Diagnostics" and "pioarduino Debug Trace".** They were called "PlatformIO Debug Diagnostics" and "PlatformIO Debug Trace". Select them by the new name in the Output panel.
 
 ### Fixed
 

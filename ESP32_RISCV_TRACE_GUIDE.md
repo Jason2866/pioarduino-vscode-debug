@@ -74,7 +74,7 @@ Open the Command Palette (`Cmd+Shift+P` / `Ctrl+Shift+P`) and search for `Platfo
 | `Trace: Open Trace Inspector` | Opens the interactive Webview Inspector for the loaded (or newly selected) capture. |
 | `Trace: Open Capture in Inspector` | Prompts for a new capture file and loads it into the TreeView and Webview Inspector. |
 | `Trace: Clear Loaded Capture` | Clears the currently loaded capture from the TreeView and closes the inspector. |
-| `Trace: Show Capture Header` | Prints capture header, chip, ABI, and core buffer metadata to the `PlatformIO Debug Trace` output channel. |
+| `Trace: Show Capture Header` | Prints capture header, chip, ABI, and core buffer metadata to the `pioarduino Debug Trace` output channel. |
 | `Trace: Decode Capture` | Decodes instructions (Full, or Last 50 / 200 / 1000 before fault) into an editor tab with clickable `file:line` links. |
 | `Trace: Show Stats` | Prints hotspot statistics to the output channel. |
 | `Trace: Show History` | Prints call/trap/return history (text or JSON) to the output channel. |
@@ -144,7 +144,7 @@ All settings live under `platformio-debug.trace.*` in VS Code Settings:
 
 ## 6. Troubleshooting
 
-- **Missing source file/line columns:** Run **Trace: Resolve Context** and check the `PlatformIO Debug Trace` output channel to confirm `addr2linePath` (or `gdbPath` fallback) and `elfPath` were found.
+- **Missing source file/line columns:** Run **Trace: Resolve Context** and check the `pioarduino Debug Trace` output channel to confirm `addr2linePath` (or `gdbPath` fallback) and `elfPath` were found.
 - **"ELF SHA mismatch" warning:** The capture was recorded from a different firmware build than the ELF currently selected. Point `platformio-debug.trace.elfPath` to the exact ELF flashed to the device.
 - **Clicking a source link says "Source file not found":** Source paths are resolved against your workspace root, ELF directory, PlatformIO framework packages (`framework-espidf`, `framework-arduinoespressif32`), and `IDF_PATH`. Ensure the matching project/framework sources exist locally.
 - **OpenOCD does not recognize `esp riscv_trace`:** Your installed `tool-openocd-esp32` is older than 2.1200.20261216 (OpenOCD v0.12.0-esp32-20261216). Use a platform that ships it (see Requirements) (and ensure your firmware has `CONFIG_ESP_RISCV_TRACE_OPENOCD` enabled and `CONFIG_ESP_RISCV_TRACE_AUTOSTART` disabled), or use coredump ELFs / `.esptrace` files for offline decoding.

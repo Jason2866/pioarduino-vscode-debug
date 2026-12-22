@@ -41,7 +41,7 @@ export class DiagnosticsManager {
     private showDevDebugOutput: boolean = false
 
     constructor() {
-        this.outputChannel = vscode.window.createOutputChannel('PlatformIO Debug Diagnostics')
+        this.outputChannel = vscode.window.createOutputChannel('pioarduino Debug Diagnostics')
         this.initializeErrorPatterns()
     }
 

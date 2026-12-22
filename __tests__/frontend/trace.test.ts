@@ -94,7 +94,7 @@ describe('TraceFrontend', () => {
 
     describe('register', () => {
         test('creates the output channel and registers all trace commands', () => {
-            expect(vscode.window.createOutputChannel).toHaveBeenCalledWith('PlatformIO Debug Trace');
+            expect(vscode.window.createOutputChannel).toHaveBeenCalledWith('pioarduino Debug Trace');
             for (const id of TRACE_COMMANDS) {
                 expect(handlers.has(id)).toBe(true);
             }
