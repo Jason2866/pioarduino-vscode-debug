@@ -36,14 +36,14 @@ describe('Test A — debug-ready emitted after 200ms', () => {
      * When onOutput() detects 'PlatformIO: Initialization completed' and the timeout
      * fires normally, 'debug-ready' MUST be emitted after 200ms.
      */
-    test('emits debug-ready exactly once after 200ms when trigger line is processed', () => {
+    test.each(['pioarduino', 'PlatformIO'])('emits debug-ready exactly once after 200ms for the %s banner', (prefix) => {
         let debugReadyCount = 0;
         mi2.on('debug-ready', () => {
             debugReadyCount++;
         });
 
         // A valid GDB console stream record containing the trigger string
-        mi2.onOutput('~"PlatformIO: Initialization completed\\n"');
+        mi2.onOutput(`~"${prefix}: Initialization completed\\n"`);
 
         // Timer should be set but not yet fired
         expect(debugReadyCount).toBe(0);
