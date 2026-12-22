@@ -40,7 +40,7 @@ export class TraceFrontend {
     private inspectorGeneration = 0;
 
     register(context: vscode.ExtensionContext): vscode.Disposable[] {
-        this.outputChannel = vscode.window.createOutputChannel('PlatformIO Debug Trace');
+        this.outputChannel = vscode.window.createOutputChannel('pioarduino Debug Trace');
         const disposables: vscode.Disposable[] = [this.outputChannel, this.webviewPanel];
 
         disposables.push(
@@ -152,7 +152,7 @@ export class TraceFrontend {
             this.printContext(channel, traceContext);
             if (traceContext.warnings.length > 0) {
                 vscode.window.showWarningMessage(
-                    `Trace context resolved with ${traceContext.warnings.length} warning(s). See PlatformIO Debug Trace output.`
+                    `Trace context resolved with ${traceContext.warnings.length} warning(s). See pioarduino Debug Trace output.`
                 );
             } else {
                 vscode.window.showInformationMessage(
@@ -999,7 +999,7 @@ export class TraceFrontend {
 
     private requireOutputChannel(): vscode.OutputChannel {
         if (!this.outputChannel) {
-            this.outputChannel = vscode.window.createOutputChannel('PlatformIO Debug Trace');
+            this.outputChannel = vscode.window.createOutputChannel('pioarduino Debug Trace');
         }
         return this.outputChannel;
     }

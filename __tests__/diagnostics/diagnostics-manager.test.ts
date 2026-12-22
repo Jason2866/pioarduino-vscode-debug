@@ -60,6 +60,10 @@ describe('DiagnosticsManager', () => {
         jest.clearAllMocks()
     })
 
+    test('creates the "pioarduino Debug Diagnostics" output channel', () => {
+        expect(vscode.window.createOutputChannel).toHaveBeenCalledWith('pioarduino Debug Diagnostics')
+    })
+
     describe('Singleton Pattern', () => {
         test('getDiagnosticsManager should return same instance', () => {
             const instance1 = getDiagnosticsManager()
