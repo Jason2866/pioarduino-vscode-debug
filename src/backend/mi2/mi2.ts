@@ -164,6 +164,12 @@ export class MI2 extends EventEmitter {
         });
     }
 
+    /**
+     * Last line of PlatformIO's GDB init script. pioarduino core prints
+     * "pioarduino: Initialization completed"; older cores print "PlatformIO: …".
+     */
+    static readonly INIT_COMPLETED_BANNER = /(?:pioarduino|PlatformIO): Initialization completed/;
+
     /** Output lines kept during startup for the error message when GDB exits. */
     static readonly STARTUP_LINES_KEPT = 40;
 
@@ -277,7 +283,7 @@ export class MI2 extends EventEmitter {
                 if (parsed.outOfBandRecord) {
                     parsed.outOfBandRecord.forEach((record: any) => {
                         if (record.isStream) {
-                            if (record.content.includes('PlatformIO: Initialization completed')) {
+                            if (MI2.INIT_COMPLETED_BANNER.test(record.content)) {
                                 this.debugReadyTimeout = setTimeout(() => {
                                     this.debugReadyFired = true;
                                     this.emit('debug-ready');

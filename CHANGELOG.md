@@ -6,6 +6,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Changed
+
+- **The adapter recognises the end of GDB's init script from pioarduino core as well.** pioarduino core now ends `.pioinit` with *"pioarduino: Initialization completed"* instead of *"PlatformIO: Initialization completed"*. The adapter accepts both, so it works with older and newer cores. Install this version before a core with the new message; older versions of the extension don't recognise it.
+
 ### Fixed
 
 - **No more deprecation warning for `set target-async` at startup.** The adapter now enables async mode with `mi-async`, the name GDB has used since 7.8, and sends the old `target-async` only when GDB rejects `mi-async`. Older GDB versions keep working.
