@@ -79,6 +79,48 @@ posixDescribe('MI2.connect', () => {
         await expect(mi.connect(process.cwd(), [])).rejects.toThrow(/ENOENT/);
     });
 
+    // Fake GDB that appends every MI command it receives to argv[2] and answers
+    // ^error for commands matching the regular expression in argv[3].
+    const RECORDING_GDB = [
+        "const fs = require('fs');",
+        'const [log, failing] = process.argv.slice(2);',
+        "process.stdout.write('(gdb)\\n');",
+        "let buf = '';",
+        "process.stdin.on('data', (d) => {",
+        '    buf += d;',
+        '    let i;',
+        "    while ((i = buf.indexOf('\\n')) >= 0) {",
+        '        const line = buf.slice(0, i); buf = buf.slice(i + 1);',
+        '        const m = /^(\\d*)-(.*)$/.exec(line);',
+        '        if (!m) continue;',
+        "        if (/gdb-exit/.test(m[2])) { process.stdout.write(m[1] + '^exit\\n'); process.exit(0); }",
+        "        fs.appendFileSync(log, m[2] + '\\n');",
+        "        process.stdout.write(m[1] + (failing && new RegExp(failing).test(m[2]) ? '^error,msg=\"undefined\"' : '^done') + '\\n(gdb)\\n');",
+        '    }',
+        '});',
+    ].join('\n');
+
+    const startupCommands = async (failing: string): Promise<string[]> => {
+        const log = path.join(scriptDir, `commands-${Date.now()}-${Math.random()}.log`);
+        const mi = new MI2(process.execPath, [script('recording.js', RECORDING_GDB), log, failing]);
+        mi.on('msg', () => undefined);
+        await expect(mi.connect(process.cwd(), ['interpreter-exec console "source .pioinit"'])).resolves.toBe(true);
+        await mi.stop();
+        return fs.readFileSync(log, 'utf8').trim().split('\n');
+    };
+
+    test('enables async mode with mi-async only, without the deprecated target-async', async () => {
+        await expect(startupCommands('')).resolves.toEqual(['gdb-set mi-async on', 'interpreter-exec console "source .pioinit"']);
+    });
+
+    test('falls back to target-async before .pioinit when GDB lacks mi-async (before 7.8)', async () => {
+        await expect(startupCommands('mi-async')).resolves.toEqual([
+            'gdb-set mi-async on',
+            'gdb-set target-async on',
+            'interpreter-exec console "source .pioinit"',
+        ]);
+    });
+
     test('recognises GDB script error split across output chunks', async () => {
         const expected =
             'GDB exited during startup (exit code 1): .pioinit:29: Error in sourced command file: | No symbol table is loaded.';
