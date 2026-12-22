@@ -152,13 +152,15 @@ export class MI2 extends EventEmitter {
                 settle(reject)(err);
             }).bind(this));
 
-            const initCommands = [
-                this.sendCommand('gdb-set target-async on', true),
-                // Enable MI3/MI4 compatibility fixes for multi-location breakpoints and script fields
-                this.sendCommand('gdb-set mi-async on', true),
-                ...commands.map((cmd) => this.sendCommand(cmd)),
-            ];
-            Promise.all(initCommands).then(() => settle(resolve)(true), settle(reject));
+            // Async execution must be on before .pioinit connects to the target.
+            // GDB 7.8 renamed 'target-async' to 'mi-async' and now warns that the
+            // old name is deprecated, so send it only to a GDB that lacks 'mi-async'.
+            const asyncMode = this.sendCommand('gdb-set mi-async on', true).then((result) =>
+                result?.resultRecords?.resultClass === 'error' ? this.sendCommand('gdb-set target-async on', true) : result
+            );
+            asyncMode
+                .then(() => Promise.all(commands.map((cmd) => this.sendCommand(cmd))))
+                .then(() => settle(resolve)(true), settle(reject));
         });
     }
 
