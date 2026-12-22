@@ -12,8 +12,10 @@
 //   SCENARIO=stream      run only the stream stop and panic scenario
 //   SCENARIO=debug       source, conditional and hit-count breakpoints, watchpoint,
 //                        step into, variables, memory, registers, disassembly
-// On Xtensa chips (ESP32, S2, S3) session B only checks the immediate relaunch,
-// because `esp riscv_trace` exists only on RISC-V.
+// Without trace in the firmware, session B only checks the immediate relaunch:
+// on Xtensa chips (ESP32, S2, S3), because `esp riscv_trace` exists only on
+// RISC-V, and on RISC-V builds without CONFIG_ESP_RISCV_TRACE_ENABLE, such as
+// hw-test/debug. SCENARIO=stream needs trace.
 // Each DAP session is logged to <out dir>/dap-<tag>.log; captures land in <out dir>.
 'use strict';
 const { spawn, execSync } = require('child_process');
@@ -32,6 +34,10 @@ if (!fs.existsSync(executable)) {
 const isXtensa = fs.readFileSync(executable).readUInt16LE(18) === 94;
 const toolchainBinDir =
     process.env.HW_TOOLCHAIN || path.join(core, `packages/${isXtensa ? 'toolchain-xtensa-esp-elf' : 'toolchain-riscv32-esp'}/bin`);
+// Trace checks need RISC-V and a build with the trace component enabled
+const sdkconfigH = path.join(projectDir, `.pio/build/${envName}/config/sdkconfig.h`);
+const hasTrace =
+    !isXtensa && fs.existsSync(sdkconfigH) && /^#define CONFIG_ESP_RISCV_TRACE_ENABLE 1$/m.test(fs.readFileSync(sdkconfigH, 'utf8'));
 // GDB register names for the program counter, stack pointer and return address
 const REGS = isXtensa ? ['pc', 'a1', 'a0'] : ['pc', 'sp', 'ra'];
 fs.mkdirSync(outDir, { recursive: true });
@@ -384,7 +390,13 @@ async function debugScenario() {
 }
 
 async function main() {
-    if (process.env.SCENARIO === 'stream') return streamScenario();
+    if (process.env.SCENARIO === 'stream') {
+        if (!hasTrace) {
+            console.error(`SCENARIO=stream needs a RISC-V build with trace enabled; ${envName} has none.`);
+            process.exit(2);
+        }
+        return streamScenario();
+    }
     if (process.env.SCENARIO === 'debug') return debugScenario();
     // ---------- Session A: plain debugging ----------
     let s = await launch('A');
@@ -458,7 +470,7 @@ async function main() {
 
     // ---------- Session B: immediate relaunch, trace capture ----------
     s = await launch('B');
-    if (isXtensa) {
+    if (!hasTrace) {
         f = await topFrame(s);
         check('B: relaunch stops at app_main', f.frames[0]?.name?.includes('app_main'), `${f.frames[0]?.name}:${f.frames[0]?.line}`);
         await disconnect(s, 'B');

@@ -55,7 +55,7 @@ Notes for AI agents and maintainers working on this repository.
 - [src/frontend/trace.ts](src/frontend/trace.ts): trace commands, capture state, settings (`platformio-debug.trace.*`).
 - [src/trace/](src/trace/): `containers/` (file formats), `decoder/` (packet framing, PC reconstruction), `analysis/` (stats, history, profile, fault origin), `exporters/`, `elf/` (ELF, ROM ELF layering, `addr2line`), `commands.ts` (CLI-equivalent commands), `pioToolchain.ts` (finds the toolchain and ROM ELFs).
 - [__mocks__/vscode.ts](__mocks__/vscode.ts): the VS Code API mock for tests.
-- [hw-test/](hw-test/): hardware test firmware (`c6trace/` for ESP32-C6 with trace, `s3debug/` for ESP32-S3 without trace), DAP driver and parity scripts. Not part of `npm test` and not in the npm package.
+- [hw-test/](hw-test/): hardware test firmware (`c6trace/` for ESP32-C6 with trace, `debug/` for the debugger without trace on ESP32-S3 and ESP32-S31), DAP driver and parity scripts. Not part of `npm test` and not in the npm package.
 
 ## Testing without hardware
 
@@ -76,9 +76,11 @@ This was done on 2026-12-19 with an ESP32-C6 (rev v0.1) on its built-in USB-Seri
 
 The same day, the debugger checks ran on an ESP32-S3 (rev v0.1, dual-core Xtensa) with the same OpenOCD and ESP-IDF 6.2: 28 checks in the default run and 32 in the debug scenario, all passing. Trace capture exists only on RISC-V, so the S3 run has no trace part.
 
+On 2026-12-22, the same checks ran on an ESP32-S31 Korvo-1 (rev v0.0, dual-core RISC-V) with [hw-test/debug/](hw-test/debug/), OpenOCD 20261216 and ESP-IDF 6.2: 28 checks in the default run and 32 in the debug scenario, all passing. That firmware has no trace component, so the run has no trace part.
+
 ### Requirements
 
-- **Board:** a RISC-V ESP32 with trace support. The steps below use an ESP32-C6 on USB. For the debugger alone, any ESP32 works; [hw-test/s3debug/](hw-test/s3debug/) is the project for an ESP32-S3.
+- **Board:** a RISC-V ESP32 with trace support. The steps below use an ESP32-C6 on USB. For the debugger alone, any ESP32 works; [hw-test/debug/](hw-test/debug/) is the project for an ESP32-S3 (environment `s3`) and an ESP32-S31 Korvo-1 (environment `esp32s31korvo1`).
 - **OpenOCD:** `openocd-esp32` **v0.12.0-esp32-20261216** or newer, the first release with `esp riscv_trace`.
 - **Firmware:** ESP-IDF with the `esp_riscv_trace` component and trace descriptor **ABI 2**. Only ESP-IDF `master` (2026-12-14 or later) has ABI 2. ESP-IDF 6.2.0 has ABI 1, which this OpenOCD refuses with *"has ABI 1, OpenOCD supports ABI 2. The application needs a newer ESP-IDF."*
 - **Platform:** [hw-test/c6trace/platformio.ini](hw-test/c6trace/platformio.ini) uses `https://github.com/Jason2866/platform-espressif32.git#IDF62`, which brings ESP-IDF 6.2.0, the GCC 16.1 RISC-V toolchain, OpenOCD 20261216 and the ROM ELFs.
@@ -121,14 +123,16 @@ The same day, the debugger checks ran on an ESP32-S3 (rev v0.1, dual-core Xtensa
    - The second runs the stream stop scenarios and a panic during a loop capture.
    - The third runs 32 debugger checks: source-line, conditional and hit-count breakpoints, a watchpoint, step into and out, scopes, setting a variable, memory read and write, registers, and disassembly by name and by address.
    - Each session's DAP and OpenOCD log is in `<out dir>/dap-<tag>.log`.
-   - **On an Xtensa chip** such as the ESP32-S3, build [hw-test/s3debug/](hw-test/s3debug/) instead (`pio run -e s3`, no trace component needed) and pass its environment:
+   - **For the debugger without trace**, build [hw-test/debug/](hw-test/debug/) instead (no trace component needed) and pass its environment: `s3` for an ESP32-S3, `esp32s31korvo1` for an ESP32-S31 Korvo-1.
 
      ```sh
-     HW_ENV=s3 node hw-test/dap_driver.js dist/adapter.js hw-test/s3debug /tmp/hw-run-s3
-     HW_ENV=s3 SCENARIO=debug node hw-test/dap_driver.js dist/adapter.js hw-test/s3debug /tmp/hw-run-s3-debug
+     (cd hw-test/debug && pio run -e s3)
+     HW_ENV=s3 node hw-test/dap_driver.js dist/adapter.js hw-test/debug /tmp/hw-run-s3
+     HW_ENV=s3 SCENARIO=debug node hw-test/dap_driver.js dist/adapter.js hw-test/debug /tmp/hw-run-s3-debug
      ```
 
-     The driver reads the architecture from the ELF and picks the toolchain, register names (`pc`, `a1`, `a0`) and return instructions to match; `HW_TOOLCHAIN` overrides the toolchain folder. On Xtensa, session B only checks the immediate relaunch, because `esp riscv_trace` exists only on RISC-V. `SCENARIO=stream` needs a RISC-V chip.
+     The driver reads the architecture from the ELF and picks the toolchain, register names (`pc`, `a1`, `a0` on Xtensa) and return instructions to match; `HW_TOOLCHAIN` overrides the toolchain folder. It runs the trace checks only when the build's `config/sdkconfig.h` enables `CONFIG_ESP_RISCV_TRACE_ENABLE`; otherwise session B only checks the immediate relaunch. `SCENARIO=stream` needs such a build.
+   - **Flash size per chip:** ESP-IDF adds `sdkconfig.defaults.<target>` to `sdkconfig.defaults`, so [hw-test/debug/](hw-test/debug/) sets 4 MB for the S3 and 16 MB for the S31 there. The S31 Korvo-1 board definition is in `hw-test/debug/boards/`, because the platform doesn't have it.
 6. **Compare the captures with upstream.** This uses the upstream virtual environment from *Testing without hardware*.
 
    ```sh

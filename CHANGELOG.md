@@ -10,6 +10,11 @@ All notable changes to this project will be documented in this file.
 
 - **No more deprecation warning for `set target-async` at startup.** The adapter now enables async mode with `mi-async`, the name GDB has used since 7.8, and sends the old `target-async` only when GDB rejects `mi-async`. Older GDB versions keep working.
 
+### Testing
+
+- **The hardware test project for the debugger is now `hw-test/debug`** instead of `hw-test/s3debug`. It builds for the ESP32-S3 (environment `s3`) and the ESP32-S31 Korvo-1 (environment `esp32s31korvo1`). Each chip gets its own flash size from `sdkconfig.defaults.esp32s3` and `sdkconfig.defaults.esp32s31`.
+- **The DAP driver runs the trace checks only on builds with trace enabled.** It reads `CONFIG_ESP_RISCV_TRACE_ENABLE` from the build's `sdkconfig.h`, so a RISC-V chip without trace, such as the S31 build of `hw-test/debug`, passes the debugger checks.
+
 ### Platform
 
 - **The known issues listed for 1.3.3 are fixed in the platform.** Both fixes are in the `IDF62` branch of `platform-espressif32` (`platform = https://github.com/Jason2866/platform-espressif32.git#IDF62`); no extension update is needed.
